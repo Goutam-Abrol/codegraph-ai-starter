@@ -12,6 +12,8 @@ class CodeGraphBuilder:
         node_ids = set()
         relationship_ids = set()
         file_nodes = {}
+        symbol_nodes = {}
+        symbols_by_name = {}
 
         def add_node(node_id: str, node_type: str, **properties):
             if node_id not in node_ids:
@@ -33,7 +35,7 @@ class CodeGraphBuilder:
                 })
                 relationship_ids.add(relationship_id)
 
-        # 1. Create file nodes
+        # 1. Create file nodes.
         for file in index_data.get("files", []):
             file_path = file["path"]
             file_id = f"file:{file_path}"
@@ -48,7 +50,7 @@ class CodeGraphBuilder:
                 size_bytes=file.get("size_bytes", 0),
             )
 
-        # 2. Create class and function nodes
+        # 2. Create class and function nodes.
         for symbol in index_data.get("symbols", []):
             file_path = symbol["file"]
             file_id = file_nodes.get(file_path)
@@ -56,14 +58,14 @@ class CodeGraphBuilder:
             if not file_id:
                 continue
 
-            symbol_name = symbol["qualified_name"]
-            symbol_id = f"symbol:{file_path}:{symbol_name}"
+            qualified_name = symbol["qualified_name"]
+            symbol_id = f"symbol:{file_path}:{qualified_name}"
 
             add_node(
                 symbol_id,
                 symbol["type"].capitalize(),
                 name=symbol["name"],
-                qualified_name=symbol_name,
+                qualified_name=qualified_name,
                 file=file_path,
                 start_line=symbol.get("start_line"),
                 end_line=symbol.get("end_line"),
@@ -71,7 +73,18 @@ class CodeGraphBuilder:
 
             add_relationship(file_id, symbol_id, "CONTAINS")
 
-        # 3. Link methods to their containing classes
+            if symbol["type"] == "function":
+                symbol_nodes[(file_path, qualified_name)] = symbol_id
+
+                symbols_by_name.setdefault(
+                    symbol["name"], []
+                ).append({
+                    "file": file_path,
+                    "qualified_name": qualified_name,
+                    "id": symbol_id,
+                })
+
+        # 3. Link methods to their containing classes.
         symbol_ids = {
             node["id"]: node
             for node in nodes
@@ -97,8 +110,10 @@ class CodeGraphBuilder:
             ):
                 add_relationship(parent_id, child_id, "DEFINES")
 
-        # 4. Resolve Python imports between indexed files
+        # 4. Resolve Python imports between indexed files.
         import_resolver = ImportResolver(list(file_nodes.keys()))
+
+        import_bindings_by_file = {}
 
         for imported in index_data.get("imports", []):
             source_file = imported["file"]
@@ -109,6 +124,7 @@ class CodeGraphBuilder:
 
             statement = imported["statement"].strip()
 
+            # Create IMPORTS relationships.
             target_files = import_resolver.resolve(
                 source_file,
                 statement,
@@ -118,8 +134,138 @@ class CodeGraphBuilder:
                 target_id = file_nodes.get(target_file)
 
                 if target_id:
-                    add_relationship(source_id, target_id, "IMPORTS")
+                    add_relationship(
+                        source_id,
+                        target_id,
+                        "IMPORTS",
+                    )
 
+            # Store imported names and aliases for CALLS resolution.
+            bindings = import_resolver.resolve_import_bindings(
+                source_file,
+                statement,
+            )
+
+            import_bindings_by_file.setdefault(
+                source_file, []
+            ).extend(bindings)
+
+        # Helper: find an unambiguous function in a specific file.
+        def find_function_target(target_file, function_name):
+            candidates = [
+                candidate
+                for candidate in symbols_by_name.get(function_name, [])
+                if candidate["file"] == target_file
+            ]
+
+            if len(candidates) == 1:
+                return candidates[0]["id"]
+
+            return None
+
+        # Helper: resolve calls using imported names and aliases.
+        def resolve_imported_call(caller_file, callee_name):
+            bindings = import_bindings_by_file.get(
+                caller_file, []
+            )
+
+            for binding in bindings:
+                local_name = binding["local_name"]
+                target_file = binding["target_file"]
+                imported_name = binding["imported_name"]
+
+                # Example:
+                # from utils import helper as h
+                # h()
+                if imported_name:
+                    if callee_name == local_name:
+                        target_id = find_function_target(
+                            target_file,
+                            imported_name,
+                        )
+
+                        if target_id:
+                            return target_id
+
+                # Example:
+                # import utils as u
+                # u.helper()
+                #
+                # Also supports:
+                # from package import utils
+                # utils.helper()
+                else:
+                    prefix = local_name + "."
+
+                    if callee_name.startswith(prefix):
+                        remaining_name = callee_name[len(prefix):]
+                        function_name = remaining_name.rsplit(".", 1)[-1]
+
+                        target_id = find_function_target(
+                            target_file,
+                            function_name,
+                        )
+
+                        if target_id:
+                            return target_id
+
+            return None
+
+        # 5. Resolve function calls.
+        for call in index_data.get("calls", []):
+            caller_file = call.get("file")
+            caller_name = call.get("caller")
+            callee_name = call.get("callee", "").strip()
+
+            if not caller_file or not caller_name or not callee_name:
+                continue
+
+            caller_id = symbol_nodes.get(
+                (caller_file, caller_name)
+            )
+
+            if not caller_id:
+                continue
+
+            target_id = None
+
+            # Handle self.method() calls.
+            if callee_name.startswith("self."):
+                if "." in caller_name:
+                    caller_class = caller_name.rsplit(".", 1)[0]
+                    method_name = callee_name.split(".", 1)[1]
+
+                    target_qualified_name = (
+                        f"{caller_class}.{method_name}"
+                    )
+
+                    target_id = symbol_nodes.get(
+                        (caller_file, target_qualified_name)
+                    )
+
+            else:
+                # First resolve imported functions and aliases.
+                target_id = resolve_imported_call(
+                    caller_file,
+                    callee_name,
+                )
+
+                # Then resolve same-file function calls.
+                if not target_id and "." not in callee_name:
+                    target_id = find_function_target(
+                        caller_file,
+                        callee_name,
+                    )
+
+            # Create a relationship only when the target is resolved.
+            if target_id:
+                add_relationship(
+                    caller_id,
+                    target_id,
+                    "CALLS",
+                )
+
+        # 6. Return graph.
         return {
             "summary": {
                 "nodes": len(nodes),

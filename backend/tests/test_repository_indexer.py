@@ -119,3 +119,28 @@ def test_total_repository_size_limit_is_enforced(tmp_path):
     assert result["summary"]["files_indexed"] == 1
     assert result["summary"]["total_size_bytes"] == 20
     assert result["summary"]["skipped_files"] == 1
+def test_function_calls_are_extracted(tmp_path):
+    source = """
+def helper():
+    pass
+
+def main():
+    helper()
+"""
+
+    (tmp_path / "main.py").write_text(
+        source,
+        encoding="utf-8",
+    )
+
+    result = RepositoryIndexer().index(str(tmp_path))
+
+    assert "calls" in result
+
+    calls = result["calls"]
+
+    assert len(calls) == 1
+    assert calls[0]["file"] == "main.py"
+    assert calls[0]["caller"] == "main"
+    assert calls[0]["callee"] == "helper"
+    assert calls[0]["line"] == 6

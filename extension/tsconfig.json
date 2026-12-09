@@ -1,3 +1,4 @@
+
 {
   "compilerOptions": {
     "module": "commonjs",
@@ -5,6 +6,9 @@
     "outDir": "out",
     "lib": [
       "ES2022"
+    ],
+    "types": [
+      "node"
     ],
     "sourceMap": true,
     "rootDir": "src",

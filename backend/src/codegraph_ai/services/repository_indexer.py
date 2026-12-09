@@ -39,16 +39,18 @@ class RepositoryIndexer:
         files = []
         symbols = []
         imports = []
+        calls = []
+
         total_size = 0
         skipped_files = 0
 
-        # Traverse directories from top to bottom, pruning excluded folders.
+        # Traverse directories from top to bottom.
         for current_root, dirs, filenames in os.walk(
             root,
             topdown=True,
             followlinks=False,
         ):
-            # Prevent traversal into excluded or symbolic-link directories.
+            # Exclude unwanted directories and symbolic links.
             dirs[:] = [
                 directory
                 for directory in dirs
@@ -103,13 +105,14 @@ class RepositoryIndexer:
                         relative_name,
                         symbols,
                         imports,
+                        calls,
                     )
 
                 except (OSError, ValueError):
                     skipped_files += 1
                     continue
 
-            # Stop traversal once the file limit is reached.
+            # Stop once the file limit is reached.
             if len(files) >= self.MAX_FILES:
                 break
 
@@ -119,12 +122,14 @@ class RepositoryIndexer:
                 "files_indexed": len(files),
                 "symbols_found": len(symbols),
                 "imports_found": len(imports),
+                "calls_found": len(calls),
                 "total_size_bytes": total_size,
                 "skipped_files": skipped_files,
             },
             "files": files,
             "symbols": symbols,
             "imports": imports,
+            "calls": calls,
         }
 
     def _extract_nodes(
@@ -134,10 +139,14 @@ class RepositoryIndexer:
         file_path: str,
         symbols: list,
         imports: list,
+        calls: list,
         scope: str = "",
+        function_scope: str = "",
     ) -> None:
         current_scope = scope
+        current_function = function_scope
 
+        # Extract classes and functions.
         if node.type in {"class_definition", "function_definition"}:
             name_node = node.child_by_field_name("name")
 
@@ -150,22 +159,31 @@ class RepositoryIndexer:
                     f"{scope}.{name}" if scope else name
                 )
 
+                symbol_type = (
+                    "class"
+                    if node.type == "class_definition"
+                    else "function"
+                )
+
                 symbols.append({
                     "file": file_path,
                     "name": name,
                     "qualified_name": qualified_name,
-                    "type": (
-                        "class"
-                        if node.type == "class_definition"
-                        else "function"
-                    ),
+                    "type": symbol_type,
                     "start_line": node.start_point.row + 1,
                     "end_line": node.end_point.row + 1,
                 })
 
                 current_scope = qualified_name
 
-        if node.type in {"import_statement", "import_from_statement"}:
+                if symbol_type == "function":
+                    current_function = qualified_name
+
+        # Extract imports.
+        if node.type in {
+            "import_statement",
+            "import_from_statement",
+        }:
             imports.append({
                 "file": file_path,
                 "statement": source[
@@ -174,6 +192,23 @@ class RepositoryIndexer:
                 "start_line": node.start_point.row + 1,
             })
 
+        # Extract function and method calls.
+        if node.type == "call" and current_function:
+            function_node = node.child_by_field_name("function")
+
+            if function_node is not None:
+                callee = source[
+                    function_node.start_byte:function_node.end_byte
+                ].decode("utf-8", errors="replace")
+
+                calls.append({
+                    "file": file_path,
+                    "caller": current_function,
+                    "callee": callee,
+                    "line": node.start_point.row + 1,
+                })
+
+        # Recursively traverse child nodes.
         for child in node.children:
             self._extract_nodes(
                 child,
@@ -181,5 +216,7 @@ class RepositoryIndexer:
                 file_path,
                 symbols,
                 imports,
+                calls,
                 current_scope,
+                current_function,
             )

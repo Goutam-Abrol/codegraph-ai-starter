@@ -4,7 +4,7 @@ from pathlib import PurePosixPath
 
 
 class ImportResolver:
-    """Resolve Python import statements to indexed repository files."""
+    """Resolve Python imports to indexed repository files."""
 
     def __init__(self, file_paths: list[str]):
         self.file_paths = set(file_paths)
@@ -42,6 +42,7 @@ class ImportResolver:
 
     def resolve(self, source_file: str, statement: str) -> list[str]:
         """Return indexed target files referenced by an import statement."""
+
         try:
             tree = ast.parse(statement)
         except SyntaxError:
@@ -50,9 +51,11 @@ class ImportResolver:
         resolved = set()
 
         for node in ast.walk(tree):
+
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     target = self.module_to_file.get(alias.name)
+
                     if target and target != source_file:
                         resolved.add(target)
 
@@ -63,50 +66,105 @@ class ImportResolver:
                     node.module or "",
                 )
 
-                submodule_found = False
+                submodule_targets = set()
 
                 # First, check whether imported names are submodules.
                 for alias in node.names:
                     if alias.name == "*":
                         continue
 
-                    submodule = f"{module}.{alias.name}" if module else alias.name
+                    submodule = (
+                        f"{module}.{alias.name}"
+                        if module
+                        else alias.name
+                    )
+
                     target = self.module_to_file.get(submodule)
 
                     if target and target != source_file:
-                        resolved.add(target)
-                        submodule_found = True
+                        submodule_targets.add(target)
 
-                # If no submodule exists, resolve the base module itself.
-                if not submodule_found and module:
+                # Prefer submodules when they exist.
+                if submodule_targets:
+                    resolved.update(submodule_targets)
+
+                # Otherwise, resolve the base module.
+                elif module:
                     target = self.module_to_file.get(module)
 
                     if target and target != source_file:
                         resolved.add(target)
 
-                # Support: from package import module
+        return sorted(resolved)
+
+    def resolve_import_bindings(
+        self,
+        source_file: str,
+        statement: str,
+    ) -> list[dict]:
+        """Extract local import names and their target modules/files."""
+
+        try:
+            tree = ast.parse(statement)
+        except SyntaxError:
+            return []
+
+        bindings = []
+
+        for node in ast.walk(tree):
+
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    target_file = self.module_to_file.get(alias.name)
+
+                    if not target_file or target_file == source_file:
+                        continue
+
+                    bindings.append({
+                        "local_name": alias.asname or alias.name.split(".")[0],
+                        "module_name": alias.name,
+                        "imported_name": None,
+                        "target_file": target_file,
+                    })
+
+            elif isinstance(node, ast.ImportFrom):
+                module = self._resolve_relative_module(
+                    source_file,
+                    node.level,
+                    node.module or "",
+                )
+
                 for alias in node.names:
                     if alias.name == "*":
                         continue
 
-                    submodule = f"{module}.{alias.name}" if module else alias.name
-                    target = self.module_to_file.get(submodule)
+                    submodule = (
+                        f"{module}.{alias.name}"
+                        if module
+                        else alias.name
+                    )
 
-                    if target and target != source_file:
-                        resolved.add(target)
+                    # Prefer an imported submodule.
+                    target_file = self.module_to_file.get(submodule)
+                    imported_name = None
 
-                    # Support: from package import module
-                    for alias in node.names:
-                        if alias.name == "*":
-                            continue
+                    # Otherwise, treat it as a symbol imported
+                    # from the base module.
+                    if not target_file:
+                        target_file = self.module_to_file.get(module)
+                        imported_name = alias.name
 
-                        submodule = f"{module}.{alias.name}" if module else alias.name
-                        target = self.module_to_file.get(submodule)
+                    if not target_file or target_file == source_file:
+                        continue
 
-                        if target and target != source_file:
-                            resolved.add(target)
+                    bindings.append({
+                        "local_name": alias.asname or alias.name,
+                        "module_name": module,
+                        "imported_name": imported_name,
+                        "target_file": target_file,
+                    })
 
-        return sorted(resolved)
+        return bindings
 
     def _resolve_relative_module(
         self,
@@ -114,6 +172,8 @@ class ImportResolver:
         level: int,
         module: str,
     ) -> str:
+        """Resolve relative imports to absolute module names."""
+
         if level == 0:
             return module
 

@@ -1,5 +1,6 @@
 from codegraph_ai.services.graph_builder import CodeGraphBuilder
 
+from codegraph_ai.services.repository_indexer import RepositoryIndexer
 
 def test_empty_graph():
     builder = CodeGraphBuilder()
@@ -163,3 +164,218 @@ def test_import_relationship():
     assert len(imports) == 1
     assert imports[0]["source"] == "file:main.py"
     assert imports[0]["target"] == "file:utils.py"
+
+
+def test_function_call_relationship():
+    builder = CodeGraphBuilder()
+
+    index_data = {
+        "workspace": "/tmp/project",
+        "files": [
+            {
+                "path": "main.py",
+                "language": "python",
+                "size_bytes": 100,
+            }
+        ],
+        "symbols": [
+            {
+                "name": "helper",
+                "qualified_name": "helper",
+                "type": "function",
+                "file": "main.py",
+                "start_line": 1,
+                "end_line": 2,
+            },
+            {
+                "name": "main",
+                "qualified_name": "main",
+                "type": "function",
+                "file": "main.py",
+                "start_line": 4,
+                "end_line": 5,
+            },
+        ],
+        "imports": [],
+        "calls": [
+            {
+                "file": "main.py",
+                "caller": "main",
+                "callee": "helper",
+                "line": 5,
+            }
+        ],
+    }
+
+    graph = builder.build(index_data)
+
+    calls = [
+        relationship
+        for relationship in graph["relationships"]
+        if relationship["type"] == "CALLS"
+    ]
+
+    assert len(calls) == 1
+    assert calls[0]["source"] == "symbol:main.py:main"
+    assert calls[0]["target"] == "symbol:main.py:helper"
+
+def test_self_method_calls_resolve_within_correct_class(tmp_path):
+    source = """
+class PaymentService:
+    def save(self):
+        self.save()
+
+class UserService:
+    def save(self):
+        self.save()
+"""
+    (tmp_path / "main.py").write_text(source, encoding="utf-8")
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    calls = [
+        relationship
+        for relationship in graph["relationships"]
+        if relationship["type"] == "CALLS"
+    ]
+
+    nodes = {
+        node["id"]: node
+        for node in graph["nodes"]
+    }
+
+    call_pairs = {
+        (
+            nodes[rel["source"]]["qualified_name"],
+            nodes[rel["target"]]["qualified_name"],
+        )
+        for rel in calls
+    }
+
+    assert call_pairs == {
+        ("PaymentService.save", "PaymentService.save"),
+        ("UserService.save", "UserService.save"),
+    }
+
+
+def test_cross_file_function_call_relationship(tmp_path):
+    utils_source = """
+def helper():
+    pass
+"""
+
+    main_source = """
+from utils import helper
+
+def main():
+    helper()
+"""
+
+    (tmp_path / "utils.py").write_text(
+        utils_source, encoding="utf-8"
+    )
+    (tmp_path / "main.py").write_text(
+        main_source, encoding="utf-8"
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    nodes = {
+        node["id"]: node
+        for node in graph["nodes"]
+    }
+
+    call_relationships = [
+        rel
+        for rel in graph["relationships"]
+        if rel["type"] == "CALLS"
+    ]
+
+    assert len(call_relationships) == 1
+
+    relationship = call_relationships[0]
+
+    assert nodes[relationship["source"]]["qualified_name"] == "main"
+    assert nodes[relationship["target"]]["qualified_name"] == "helper"
+    assert nodes[relationship["target"]]["file"] == "utils.py"
+
+
+def test_cross_file_function_call_with_import_alias(tmp_path):
+    utils_source = """
+def helper():
+    pass
+"""
+
+    main_source = """
+from utils import helper as h
+
+def main():
+    h()
+"""
+
+    (tmp_path / "utils.py").write_text(
+        utils_source, encoding="utf-8"
+    )
+    (tmp_path / "main.py").write_text(
+        main_source, encoding="utf-8"
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    nodes = {
+        node["id"]: node
+        for node in graph["nodes"]
+    }
+
+    calls = [
+        rel for rel in graph["relationships"]
+        if rel["type"] == "CALLS"
+    ]
+
+    assert len(calls) == 1
+
+    assert nodes[calls[0]["source"]]["qualified_name"] == "main"
+    assert nodes[calls[0]["target"]]["qualified_name"] == "helper"
+    assert nodes[calls[0]["target"]]["file"] == "utils.py"
+
+
+def test_cross_file_function_call_with_module_alias(tmp_path):
+    utils_source = """
+def helper():
+    pass
+"""
+
+    main_source = """
+import utils as u
+
+def main():
+    u.helper()
+"""
+
+    (tmp_path / "utils.py").write_text(
+        utils_source, encoding="utf-8"
+    )
+    (tmp_path / "main.py").write_text(
+        main_source, encoding="utf-8"
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    nodes = {
+        node["id"]: node
+        for node in graph["nodes"]
+    }
+
+    calls = [
+        rel for rel in graph["relationships"]
+        if rel["type"] == "CALLS"
+    ]
+
+    assert len(calls) == 1
+    assert nodes[calls[0]["source"]]["qualified_name"] == "main"
+    assert nodes[calls[0]["target"]]["qualified_name"] == "helper"
+    assert nodes[calls[0]["target"]]["file"] == "utils.py"

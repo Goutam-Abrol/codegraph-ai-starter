@@ -1,156 +1,614 @@
 # CodeGraph AI
 
-CodeGraph AI is a VS Code extension backed by a local FastAPI service. Its current foundation includes a sidebar chat interface, a Python repository indexer, an AST-based import resolver, and an in-memory code graph builder.
+**An enterprise-oriented AI engineering platform built around code intelligence, knowledge graphs, and AI-assisted software development.**
 
-> **Current status:** Repository intelligence foundation. The `/chat` endpoint is a placeholder, and the graph is currently built in memory. This is not yet an LLM coding agent or a persistent graph database.
+CodeGraph AI is a VS Code extension backed by a local FastAPI service. Its current foundation provides repository indexing, Python code analysis, import resolution, and in-memory code graph construction.
 
-## Current capabilities
+The long-term vision is to build an enterprise-aware coding agent that understands large software repositories, analyzes dependencies, identifies change impact, and assists engineering teams through governed AI workflows.
 
-- VS Code sidebar chat view.
-- Extension-to-backend communication with a local FastAPI service.
-- Backend health endpoint: `GET /health`.
-- Placeholder chat endpoint: `POST /chat`.
-- Python source indexing with Tree-sitter.
-- Extraction of Python files, imports, classes, and functions.
-- Python import resolution using the built-in AST module.
-- Support for normal, multiple, aliased, package, relative, and `from` imports.
-- In-memory graph construction with `File`, `Class`, and `Function` nodes.
-- Graph relationships:
-  - `CONTAINS`: file to class/function.
-  - `DEFINES`: class to method.
-  - `IMPORTS`: file to imported file, where the resolver can identify the target.
-- Unit and API tests using pytest.
+> **Current status:** Repository Intelligence Foundation. The VS Code extension communicates with a local FastAPI backend. Python repository indexing, import resolution, and in-memory graph construction are implemented. Function-call relationships support same-file calls, cross-file calls, imported function aliases, and module aliases. The `/chat` endpoint remains a placeholder. Neo4j persistence, LLM integration, RAG, and autonomous code modifications are not yet implemented.
 
-## Technology
+---
 
-- **Extension:** VS Code Extension API, TypeScript, webview.
-- **Backend:** Python, FastAPI, Uvicorn, Pydantic.
-- **Parsing:** Tree-sitter and Tree-sitter Python.
-- **Import resolution:** Python AST.
-- **Testing:** pytest and FastAPI TestClient.
-- **Environment:** Ubuntu 24.04 / WSL, Python 3.12+, Node.js, npm, and `uv`.
+## Table of Contents
 
-## Repository layout
+1. [Project Vision](#project-vision)
+2. [Current Capabilities](#current-capabilities)
+3. [Technology Stack](#technology-stack)
+4. [Repository Structure](#repository-structure)
+5. [Prerequisites](#prerequisites)
+6. [Installation and Setup](#installation-and-setup)
+7. [Running the Backend](#running-the-backend)
+8. [Running the VS Code Extension](#running-the-vs-code-extension)
+9. [Backend API](#backend-api)
+10. [Repository Intelligence Architecture](#repository-intelligence-architecture)
+11. [Code Graph Data Model](#code-graph-data-model)
+12. [Testing](#testing)
+13. [Current Limitations](#current-limitations)
+14. [Security and Development Principles](#security-and-development-principles)
+15. [Development Workflow](#development-workflow)
+16. [Roadmap](#roadmap)
+
+---
+
+## Project Vision
+
+Modern enterprise software systems contain complex dependencies across files, modules, classes, functions, and services.
+
+Traditional code search can identify matching text, but understanding how software components depend on each other requires deeper structural analysis.
+
+CodeGraph AI aims to address this challenge by building a structured representation of software repositories using knowledge graph technology.
+
+The platform is intended to help developers and engineering teams:
+
+- Understand large and complex codebases.
+- Explore relationships between files, classes, and functions.
+- Analyze dependencies and function-call chains.
+- Identify the impact of proposed code changes.
+- Navigate unfamiliar repositories.
+- Retrieve relevant code context for AI-assisted development.
+- Generate traceable recommendations using repository knowledge.
+- Support governed code modifications with human approval.
+
+### Long-term product direction
+
+CodeGraph AI is being designed as an enterprise AI engineering platform with:
+
+- VS Code integration.
+- Polyglot repository intelligence.
+- Knowledge graph-based code representation.
+- Graph-based retrieval-augmented generation.
+- LLM-powered coding agents.
+- Human approval workflows.
+- Controlled code execution and modification.
+- Enterprise governance and auditability.
+- Private cloud and on-premises deployment options.
+
+---
+
+## Current Capabilities
+
+### VS Code Extension
+
+- VS Code sidebar interface.
+- Chat interface through a webview.
+- Communication with the local FastAPI backend.
+- Workspace selection and repository indexing.
+- Backend health and indexing integration.
+
+### Python Repository Indexing
+
+- Recursive Python file discovery.
+- Repository file indexing.
+- File-size and repository-size limits.
+- Excluded directory handling.
+- Symbol extraction using Tree-sitter.
+- Python class and function extraction.
+- Function-call extraction.
+- Import statement extraction.
+
+### Import Resolution
+
+The import resolver uses Python's built-in AST module to resolve imports against files indexed in the repository.
+
+Implemented and tested import patterns include:
+
+- Normal imports.
+- Multiple imports.
+- Aliased imports.
+- Package imports.
+- Relative imports.
+- `from` imports.
+- Submodule resolution.
+
+### In-Memory Code Graph
+
+The graph builder constructs an in-memory graph containing:
+
+**Node types:**
+- `File`
+- `Class`
+- `Function`
+
+**Relationship types:**
+- `CONTAINS`
+- `DEFINES`
+- `IMPORTS`
+- `CALLS`
+
+### Function Call Resolution
+
+The current implementation supports:
+
+- Same-file function calls.
+- Class method calls using `self.method()`.
+- Scope-aware resolution for same-class methods.
+- Cross-file function calls.
+- Direct imported function calls.
+- Imported function aliases.
+- Module aliases.
+
+Examples:
+
+```python
+from utils import helper
+
+def main():
+    helper()
+```
+
+```python
+from utils import helper as h
+
+def main():
+    h()
+```
+
+```python
+import utils as u
+
+def main():
+    u.helper()
+```
+
+These patterns can produce cross-file `CALLS` relationships when the resolver identifies an unambiguous target.
+
+---
+
+## Technology Stack
+
+| Component | Technology |
+|---|---|
+| IDE integration | VS Code Extension API |
+| Extension language | TypeScript |
+| Extension interface | VS Code Webview |
+| Backend | Python |
+| API framework | FastAPI |
+| ASGI server | Uvicorn |
+| Data validation | Pydantic |
+| Source parsing | Tree-sitter |
+| Python grammar | Tree-sitter Python |
+| Import resolution | Python AST |
+| Graph representation | Python in-memory data structures |
+| Testing | pytest |
+| API testing | FastAPI TestClient |
+| Python environment | uv |
+| Development environment | Ubuntu 24.04 / WSL |
+| JavaScript runtime | Node.js and npm |
+
+---
+
+## Repository Structure
 
 ```text
 codegraph-ai-starter/
+│
 ├── backend/
-│   ├── src/codegraph_ai/
-│   │   ├── main.py
-│   │   └── services/
-│   │       ├── repository_indexer.py
-│   │       ├── import_resolver.py
-│   │       └── graph_builder.py
+│   │
+│   ├── src/
+│   │   └── codegraph_ai/
+│   │       │
+│   │       ├── main.py
+│   │       │
+│   │       └── services/
+│   │           ├── repository_indexer.py
+│   │           ├── import_resolver.py
+│   │           └── graph_builder.py
+│   │
 │   ├── tests/
 │   │   ├── test_api.py
 │   │   ├── test_graph_builder.py
 │   │   ├── test_repository_indexer.py
 │   │   └── test_import_resolver.py
+│   │
 │   ├── pyproject.toml
 │   └── uv.lock
+│
 ├── extension/
+│   │
 │   ├── src/
+│   ├── out/
 │   ├── package.json
-│   └── ...
-└── README.md
+│   ├── package-lock.json
+│   └── tsconfig.json
+│
+├── .vscode/
+│   ├── launch.json
+│   └── tasks.json
+│
+├── README.md
+└── runbook.md
 ```
+
+---
 
 ## Prerequisites
 
-- VS Code
-- Node.js and npm
-- Python 3.12+
-- `uv`
+Install the following tools:
 
-On Ubuntu, install the prerequisites using your preferred package manager or official installation instructions. Run the extension and backend from the Ubuntu/WSL environment when working in the Linux project copy.
+- Visual Studio Code.
+- Ubuntu 24.04 through WSL.
+- Python 3.12 or later.
+- Node.js and npm.
+- uv package manager.
+- Git.
 
-## Run the backend
+The project is currently developed using Ubuntu inside WSL.
 
-Open an Ubuntu terminal:
+Use the Linux project directory when running backend and extension commands.
+
+Example:
 
 ```bash
-cd ~/projects/codegraph-ai-starter/backend
+~/projects/codegraph-ai-starter
+```
+
+---
+
+## Installation and Setup
+
+### 1. Clone the repository
+
+```bash
+git clone https://github.com/Goutam-Abrol/codegraph-ai-starter.git
+
+cd codegraph-ai-starter
+```
+
+### 2. Set up the backend
+
+```bash
+cd backend
+```
+
+Create a virtual environment:
+
+```bash
 python3 -m venv .venv
+```
+
+Activate it:
+
+```bash
 source .venv/bin/activate
+```
+
+Install uv if it is not already installed:
+
+```bash
 python -m pip install uv
+```
+
+Install project dependencies:
+
+```bash
 uv sync --all-groups
 ```
 
-Start the API:
+### 3. Set up the VS Code extension
 
-```bash
-uv run uvicorn codegraph_ai.main:app --reload --host 127.0.0.1 --port 8000 --app-dir src
-```
-
-Useful URLs:
-
-- Health: http://127.0.0.1:8000/health
-- Interactive API docs: http://127.0.0.1:8000/docs
-
-Keep the backend running while using the extension.
-
-## Run the VS Code extension
-
-In a second Ubuntu terminal:
+Open another Ubuntu terminal:
 
 ```bash
 cd ~/projects/codegraph-ai-starter/extension
+```
+
+Install dependencies:
+
+```bash
 npm install
+```
+
+Compile the extension:
+
+```bash
 npm run compile
+```
+
+---
+
+## Running the Backend
+
+Navigate to the backend directory:
+
+```bash
+cd ~/projects/codegraph-ai-starter/backend
+```
+
+Activate the virtual environment:
+
+```bash
+source .venv/bin/activate
+```
+
+Start the FastAPI service:
+
+```bash
+uv run uvicorn codegraph_ai.main:app \
+    --reload \
+    --host 127.0.0.1 \
+    --port 8000 \
+    --app-dir src
+```
+
+The backend will be available at:
+
+| Resource | URL |
+|---|---|
+| Health endpoint | http://127.0.0.1:8000/health |
+| API documentation | http://127.0.0.1:8000/docs |
+| OpenAPI schema | http://127.0.0.1:8000/openapi.json |
+
+Keep the backend terminal running while using the extension.
+
+---
+
+## Running the VS Code Extension
+
+Open a second Ubuntu terminal:
+
+```bash
+cd ~/projects/codegraph-ai-starter/extension
+```
+
+Compile the extension:
+
+```bash
+npm run compile
+```
+
+Open the repository in VS Code:
+
+```bash
 code ..
 ```
 
-In VS Code, open the project and press `F5` to launch an Extension Development Host. Open the CodeGraph AI view from the Activity Bar. The view can be moved to the Secondary Side Bar.
+Inside VS Code:
 
-If the project is already open in VS Code, use **Run and Debug → Run CodeGraph AI Extension**.
+1. Open the CodeGraph AI project.
+2. Navigate to **Run and Debug**.
+3. Select **Run CodeGraph AI Extension**.
+4. Press `F5`.
+5. A new Extension Development Host window will open.
+6. Open the CodeGraph AI view from the Activity Bar.
+7. Use the indexing functionality to index the repository.
+
+The extension can also be moved to the Secondary Side Bar.
+
+---
 
 ## Backend API
 
+The current backend exposes the following endpoints:
+
 | Method | Endpoint | Purpose |
 |---|---|---|
-| `GET` | `/health` | Confirms that the API is running. |
-| `POST` | `/chat` | Placeholder response used to verify extension/backend connectivity. |
-| `POST` | `/workspace/index` | Indexes Python files in the supplied workspace path. |
-| `POST` | `/workspace/graph` | Builds an in-memory graph from the workspace index. |
+| `GET` | `/health` | Checks backend availability. |
+| `POST` | `/chat` | Placeholder chat endpoint. |
+| `POST` | `/workspace/index` | Indexes a Python repository. |
+| `POST` | `/workspace/graph` | Builds an in-memory repository graph. |
 
-Use `/docs` to inspect the request schemas and try the endpoints. For workspace endpoints, provide a workspace path that is accessible to the backend process, for example:
+### Health check
 
-```json
-{
-  "workspace_path": "/home/goutamabrol/projects/codegraph-ai-starter"
-}
+```bash
+curl http://127.0.0.1:8000/health
 ```
 
-The indexer currently focuses on Python files. The graph is returned by the API; it is not yet stored in Neo4j or another persistent database.
+### Repository indexing
 
-## Repository graph architecture
+Example request:
 
-The current repository intelligence pipeline has three main stages:
+```bash
+curl -X POST http://127.0.0.1:8000/workspace/index \
+    -H "Content-Type: application/json" \
+    -d '{
+        "workspace_path": "/home/goutamabrol/projects/codegraph-ai-starter"
+    }'
+```
 
-1. **Repository indexing:** Tree-sitter identifies Python files, imports, classes, and functions.
-2. **Import resolution:** `ImportResolver` uses Python AST to resolve imports to indexed repository files.
-3. **Graph construction:** `CodeGraphBuilder` creates nodes and relationships from the indexed repository data.
+### Build repository graph
 
-The graph currently uses:
+```bash
+curl -X POST http://127.0.0.1:8000/workspace/graph \
+    -H "Content-Type: application/json" \
+    -d '{
+        "workspace_path": "/home/goutamabrol/projects/codegraph-ai-starter"
+    }' \
+    | python -m json.tool
+```
 
-- `File` nodes
-- `Class` nodes
-- `Function` nodes
-- `CONTAINS` relationships
-- `DEFINES` relationships
-- `IMPORTS` relationships
+The graph endpoint returns graph nodes, relationships, and summary information.
 
-The graph is currently constructed in memory and returned through the backend API.
+Use the interactive API documentation at:
 
-## Run tests
+http://127.0.0.1:8000/docs
 
-From `backend/`, with the virtual environment active:
+to inspect request and response schemas.
+
+---
+
+## Repository Intelligence Architecture
+
+The current repository intelligence pipeline consists of three main stages.
+
+```text
+             VS Code Extension
+                    |
+                    |
+                    v
+             FastAPI Backend
+                    |
+                    |
+                    v
+          Repository Indexer
+             (Tree-sitter)
+                    |
+          +---------+---------+
+          |         |         |
+          v         v         v
+        Files    Symbols   Imports
+                   |
+                   v
+             Import Resolver
+                (AST)
+                   |
+                   v
+            Code Graph Builder
+                   |
+          +--------+--------+
+          |        |        |
+          v        v        v
+        Nodes  Relationships
+                   |
+                   v
+           In-Memory Code Graph
+                   |
+                   v
+              FastAPI API
+                   |
+                   v
+             VS Code Extension
+```
+
+### Stage 1: Repository Indexing
+
+The `RepositoryIndexer` scans the supplied workspace and identifies Python source files.
+
+Tree-sitter is used to extract:
+
+- Files.
+- Classes.
+- Functions.
+- Imports.
+- Function calls.
+- Source locations and other indexing metadata.
+
+The indexer produces structured repository data for the next stages.
+
+### Stage 2: Import Resolution
+
+The `ImportResolver` uses Python AST to interpret import statements.
+
+It attempts to identify the actual indexed repository file associated with each import.
+
+This enables the graph builder to create relationships between files rather than simply storing import statements as text.
+
+### Stage 3: Graph Construction
+
+The `CodeGraphBuilder` consumes the indexed data and creates:
+
+- File nodes.
+- Class nodes.
+- Function nodes.
+- File-to-symbol relationships.
+- Class-to-method relationships.
+- File import relationships.
+- Function-call relationships.
+
+The graph is currently constructed in memory and returned through the FastAPI service.
+
+---
+
+## Code Graph Data Model
+
+### Node types
+
+| Node | Description |
+|---|---|
+| `File` | Represents an indexed source file. |
+| `Class` | Represents a class defined in a source file. |
+| `Function` | Represents a function or class method. |
+
+### Relationship types
+
+| Relationship | Source | Target | Description |
+|---|---|---|---|
+| `CONTAINS` | File | Class / Function | A file contains a class or function. |
+| `DEFINES` | Class | Function | A class defines a method. |
+| `IMPORTS` | File | File | A file imports another indexed file. |
+| `CALLS` | Function | Function | A function calls another resolved function. |
+
+### Example graph
+
+Consider the following source files:
+
+```python
+# utils.py
+
+def helper():
+    print("Helper function")
+```
+
+```python
+# main.py
+
+from utils import helper
+
+def main():
+    helper()
+```
+
+The graph can represent the following relationships:
+
+```text
+File: main.py
+    |
+    | CONTAINS
+    v
+Function: main
+    |
+    | CALLS
+    v
+Function: helper
+    ^
+    |
+    | CONTAINS
+    |
+File: utils.py
+
+
+File: main.py
+    |
+    | IMPORTS
+    v
+File: utils.py
+```
+
+The actual graph also contains the corresponding file and function nodes.
+
+---
+
+## Testing
+
+The backend uses pytest for unit and API testing.
+
+Run the complete test suite from the backend directory:
 
 ```bash
 uv run pytest -v
 ```
 
-Check the dependency lock:
+Run individual test modules:
+
+```bash
+uv run pytest tests/test_api.py -v
+```
+
+```bash
+uv run pytest tests/test_repository_indexer.py -v
+```
+
+```bash
+uv run pytest tests/test_import_resolver.py -v
+```
+
+```bash
+uv run pytest tests/test_graph_builder.py -v
+```
+
+### Additional checks
+
+Check dependency lock consistency:
 
 ```bash
 uv lock --check
@@ -162,46 +620,253 @@ Verify Tree-sitter imports:
 python -c "import tree_sitter, tree_sitter_python; print('Tree-sitter working')"
 ```
 
+Compile the VS Code extension:
+
+```bash
+cd ../extension
+npm run compile
+```
+
 ### Latest verified test status
 
-**19 tests passed.**
+The latest recorded complete backend test run reported:
 
-| Test module | Tests |
-|---|---:|
-| `test_api.py` | 3 |
-| `test_graph_builder.py` | 5 |
-| `test_repository_indexer.py` | 4 |
-| `test_import_resolver.py` | 7 |
-| **Total** | **19** |
+**22 tests passed, 1 warning.**
 
-## Current limitations
+After that full-suite run, two additional graph-builder tests were added and verified.
 
-- `/chat` is a placeholder; no LLM or agent orchestration is connected.
-- Python is the currently indexed language.
-- Import resolution supports the tested import patterns but does not yet cover every Python packaging and import edge case.
-- The graph is in memory and is not persisted to Neo4j.
-- Semantic search, embeddings, RAG, and autonomous code changes are not implemented.
-- Do not expose the local API to an untrusted network.
+The latest graph-builder test run reported:
 
-## Safety principles
+**10 tests passed.**
 
-The initial product milestone is read-only. Keep the backend bound to `127.0.0.1`. Do not add autonomous file edits or shell execution until workspace scoping, explicit user approval, command restrictions, sandboxing, audit logging, and appropriate authentication/authorization are implemented.
+The complete backend suite should be rerun after the latest additions to establish the updated total.
 
-## Development workflow
+A Starlette deprecation warning has previously appeared concerning the use of `httpx` with `starlette.testclient`. It did not cause test failures.
 
-1. Make a focused change.
-2. Run the relevant tests.
-3. Run the full backend suite: `uv run pytest -v`.
-4. Check formatting/linting when configured: `uv run ruff check .`.
-5. Review `git diff` before committing.
-6. Update this README and `runbook.md` when the architecture, commands, endpoints, or project status changes.
+---
 
-## Next development milestones
+## Current Limitations
 
-1. Improve import-resolution edge-case coverage.
-2. Add end-to-end repository graph tests.
-3. Integrate Neo4j for persistent graph storage.
-4. Implement repository code search.
-5. Introduce embeddings and retrieval-augmented generation.
-6. Integrate an LLM and agent orchestration.
-7. Implement controlled code modifications with human approval.
+The current implementation is an early repository intelligence foundation.
+
+### Backend and graph
+
+- Python is the currently supported indexing language.
+- The graph is constructed in memory.
+- Graph persistence is not implemented.
+- Neo4j integration is not implemented.
+- Inheritance relationships are not yet implemented.
+- Object-instantiation relationships are not yet implemented.
+- Import and function-call resolution do not cover every possible Python edge case.
+- Ambiguous function-name resolution needs additional coverage.
+- Advanced dependency and change-impact analysis is not implemented.
+
+### AI capabilities
+
+- The `/chat` endpoint is currently a placeholder.
+- No LLM provider is connected.
+- No LangGraph agent orchestration is implemented.
+- Embeddings and semantic search are not implemented.
+- Graph RAG is not implemented.
+- Autonomous code modification is not implemented.
+
+### Extension
+
+- The sidebar chat interface is available.
+- Backend communication is implemented.
+- Advanced code navigation and graph visualization remain future development work.
+
+---
+
+## Security and Development Principles
+
+CodeGraph AI is intended for enterprise environments where source code and engineering information can be highly sensitive.
+
+The initial milestone is read-only repository intelligence.
+
+Current development principles:
+
+1. Keep the backend bound to `127.0.0.1` during local development.
+2. Do not expose the development API to untrusted networks.
+3. Restrict repository operations to explicitly selected workspaces.
+4. Avoid executing arbitrary commands from the extension or backend.
+5. Do not introduce autonomous file modifications without explicit approval.
+6. Preserve auditability for future AI-assisted operations.
+
+Before introducing code execution or modifications, implement appropriate:
+
+- Workspace isolation.
+- Authentication and authorization.
+- Explicit human approval.
+- Command restrictions.
+- Sandboxed execution.
+- Audit logging.
+- Permission boundaries.
+- Secure handling of source code and credentials.
+
+---
+
+## Development Workflow
+
+Follow a focused development cycle:
+
+1. Identify one feature or improvement.
+2. Make a small, isolated code change.
+3. Add or update unit tests.
+4. Run the relevant test module.
+5. Run the complete backend test suite.
+6. Compile the VS Code extension if extension code changes.
+7. Review the changes using `git diff`.
+8. Update the README and runbook when architecture or commands change.
+9. Commit verified changes.
+
+Useful Git commands:
+
+```bash
+git status
+```
+
+```bash
+git diff
+```
+
+```bash
+git add .
+```
+
+```bash
+git commit -m "Describe the change"
+```
+
+---
+
+## Roadmap
+
+The long-term development roadmap is divided into six phases.
+
+### Phase 1: Repository Intelligence
+
+**Objective:** Build a reliable structural representation of software repositories.
+
+Completed:
+
+- Repository scanning.
+- Python file discovery.
+- Class and function extraction.
+- Import extraction.
+- Import resolution.
+- In-memory graph construction.
+- `CONTAINS` relationships.
+- `DEFINES` relationships.
+- `IMPORTS` relationships.
+- Function-call extraction.
+- Basic `CALLS` relationships.
+- Same-class method-call resolution.
+- Cross-file function-call resolution.
+- Imported function alias resolution.
+- Module alias resolution.
+- Backend API integration.
+- Automated tests.
+
+Remaining:
+
+- `INHERITS` relationships.
+- `INSTANTIATES` relationships.
+- More advanced cross-file call resolution.
+- Ambiguous function-name handling.
+- Graph validation and edge-case coverage.
+- Improved graph export.
+- Graph visualization in VS Code.
+- Improved indexing summaries and user experience.
+- End-to-end repository graph testing.
+- Complete architecture and API documentation.
+
+### Phase 2: Persistent Polyglot Code Graph
+
+**Objective:** Move from an in-memory Python-only graph to a persistent, multi-language code knowledge graph.
+
+Planned capabilities:
+
+- Neo4j integration.
+- Persistent graph storage.
+- Graph schema and constraints.
+- Python, Java, and JavaScript/TypeScript support.
+- Language-independent intermediate representation.
+- Cross-language dependency relationships.
+- Advanced graph traversal.
+- Repository-level dependency analysis.
+
+### Phase 3: Graph RAG
+
+**Objective:** Enable contextual code retrieval using graph relationships and semantic search.
+
+Planned capabilities:
+
+- Code chunking.
+- Embedding generation.
+- Vector search.
+- Graph-based retrieval.
+- Hybrid semantic and structural retrieval.
+- Context construction.
+- Dependency-aware code retrieval.
+- Repository question answering.
+
+### Phase 4: LLM Gateway and Agent Orchestration
+
+**Objective:** Introduce AI reasoning and agent workflows.
+
+Planned capabilities:
+
+- LLM gateway.
+- Support for self-hosted and approved external models.
+- LangGraph orchestration.
+- Repository-aware coding agents.
+- Tool integration.
+- Context management.
+- Agent planning and task execution.
+- Traceable responses.
+
+### Phase 5: Human Approval and Controlled Execution
+
+**Objective:** Introduce governed AI-assisted engineering workflows.
+
+Planned capabilities:
+
+- Code change proposals.
+- Diff generation.
+- Human approval workflows.
+- Sandboxed code execution.
+- Test execution.
+- Validation and feedback.
+- Audit trails.
+- Permission-controlled operations.
+
+### Phase 6: Enterprise Governance and Deployment
+
+**Objective:** Prepare CodeGraph AI for enterprise adoption.
+
+Planned capabilities:
+
+- Private cloud deployment.
+- On-premises deployment.
+- Enterprise authentication.
+- Role-based access control.
+- Tenant isolation.
+- Audit and compliance controls.
+- Enterprise policy management.
+- Monitoring and observability.
+- Scalability and performance optimization.
+
+---
+
+## Project Status
+
+CodeGraph AI is currently in its **Repository Intelligence Foundation** stage.
+
+The immediate focus is to make repository indexing, symbol extraction, dependency resolution, and graph construction accurate and reliable before introducing persistent graph storage and AI-agent capabilities.
+
+The goal is to build a strong code knowledge graph foundation that can eventually support enterprise-grade Graph RAG and governed AI-assisted software engineering.
+
+---
+
+**CodeGraph AI — Building the knowledge graph foundation for enterprise AI engineering.**
