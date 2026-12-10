@@ -226,6 +226,30 @@ def test_function_call_relationship():
     assert calls[0]["target"] == "symbol:main.py:helper"
 
 
+def test_top_level_call_does_not_resolve_to_class_method(tmp_path):
+    source = """
+class Worker:
+    def reset(self):
+        pass
+
+def run():
+    reset()
+"""
+
+    (tmp_path / "main.py").write_text(source, encoding="utf-8")
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    calls = [
+        relationship
+        for relationship in graph["relationships"]
+        if relationship["type"] == "CALLS"
+    ]
+
+    assert calls == []
+
+
 def test_self_method_calls_resolve_within_correct_class(tmp_path):
     source = """
 class PaymentService:

@@ -162,11 +162,21 @@ class CodeGraphBuilder:
             ).extend(bindings)
 
         # Helper: find an unambiguous function in a specific file.
-        def find_function_target(target_file, function_name):
+        def find_function_target(
+            target_file,
+            function_name,
+            top_level_only=False,
+        ):
             candidates = [
                 candidate
                 for candidate in symbols_by_name.get(function_name, [])
-                if candidate["file"] == target_file
+                if (
+                    candidate["file"] == target_file
+                    and (
+                        not top_level_only
+                        or candidate["qualified_name"] == function_name
+                    )
+                )
             ]
 
             if len(candidates) == 1:
@@ -447,6 +457,7 @@ class CodeGraphBuilder:
                     target_id = find_function_target(
                         caller_file,
                         callee_name,
+                        top_level_only="." not in caller_name,
                     )
 
             if target_id:
