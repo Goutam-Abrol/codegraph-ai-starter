@@ -1,6 +1,7 @@
-from codegraph_ai.services.graph_builder import CodeGraphBuilder
 
+from codegraph_ai.services.graph_builder import CodeGraphBuilder
 from codegraph_ai.services.repository_indexer import RepositoryIndexer
+
 
 def test_empty_graph():
     builder = CodeGraphBuilder()
@@ -16,6 +17,7 @@ def test_empty_graph():
     assert graph["relationships"] == []
     assert graph["summary"]["nodes"] == 0
     assert graph["summary"]["relationships"] == 0
+
 
 def test_graph_node_and_relationship_creation():
     builder = CodeGraphBuilder()
@@ -51,6 +53,7 @@ def test_graph_node_and_relationship_creation():
 
     assert graph["relationships"][0]["type"] == "CONTAINS"
 
+
 def test_duplicate_relationships_are_prevented():
     builder = CodeGraphBuilder()
 
@@ -84,6 +87,8 @@ def test_duplicate_relationships_are_prevented():
         (r["source"], r["target"], r["type"])
         for r in relationships
     })
+
+
 def test_class_method_relationship():
     builder = CodeGraphBuilder()
 
@@ -127,6 +132,7 @@ def test_class_method_relationship():
     assert len(defines) == 1
     assert defines[0]["source"].endswith(":User")
     assert defines[0]["target"].endswith(":User.get_name")
+
 
 def test_import_relationship():
     builder = CodeGraphBuilder()
@@ -219,6 +225,7 @@ def test_function_call_relationship():
     assert calls[0]["source"] == "symbol:main.py:main"
     assert calls[0]["target"] == "symbol:main.py:helper"
 
+
 def test_self_method_calls_resolve_within_correct_class(tmp_path):
     source = """
 class PaymentService:
@@ -229,6 +236,7 @@ class UserService:
     def save(self):
         self.save()
 """
+
     (tmp_path / "main.py").write_text(source, encoding="utf-8")
 
     index_data = RepositoryIndexer().index(str(tmp_path))
@@ -379,3 +387,175 @@ def main():
     assert nodes[calls[0]["source"]]["qualified_name"] == "main"
     assert nodes[calls[0]["target"]]["qualified_name"] == "helper"
     assert nodes[calls[0]["target"]]["file"] == "utils.py"
+
+
+# --------------------------------------------------
+# INHERITANCE TESTS
+# --------------------------------------------------
+
+def test_same_file_class_inheritance(tmp_path):
+    source = """
+class Account:
+    pass
+
+class SavingsAccount(Account):
+    pass
+"""
+
+    (tmp_path / "models.py").write_text(
+        source, encoding="utf-8"
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    nodes = {
+        node["id"]: node
+        for node in graph["nodes"]
+    }
+
+    inheritance = [
+        rel for rel in graph["relationships"]
+        if rel["type"] == "INHERITS"
+    ]
+
+    assert len(inheritance) == 1
+
+    relationship = inheritance[0]
+
+    assert nodes[relationship["source"]]["name"] == "SavingsAccount"
+    assert nodes[relationship["target"]]["name"] == "Account"
+    assert graph["summary"]["inherits_relationships"] == 1
+
+
+def test_multiple_class_inheritance(tmp_path):
+    source = """
+class Account:
+    pass
+
+class Auditable:
+    pass
+
+class PremiumAccount(Account, Auditable):
+    pass
+"""
+
+    (tmp_path / "models.py").write_text(
+        source, encoding="utf-8"
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    nodes = {
+        node["id"]: node
+        for node in graph["nodes"]
+    }
+
+    inheritance = [
+        rel for rel in graph["relationships"]
+        if rel["type"] == "INHERITS"
+    ]
+
+    assert len(inheritance) == 2
+
+    inheritance_pairs = {
+        (
+            nodes[rel["source"]]["name"],
+            nodes[rel["target"]]["name"],
+        )
+        for rel in inheritance
+    }
+
+    assert inheritance_pairs == {
+        ("PremiumAccount", "Account"),
+        ("PremiumAccount", "Auditable"),
+    }
+
+    assert graph["summary"]["inherits_relationships"] == 2
+
+
+def test_cross_file_class_inheritance(tmp_path):
+    models_source = """
+class Account:
+    pass
+"""
+
+    services_source = """
+from models import Account
+
+class SavingsAccount(Account):
+    pass
+"""
+
+    (tmp_path / "models.py").write_text(
+        models_source, encoding="utf-8"
+    )
+    (tmp_path / "services.py").write_text(
+        services_source, encoding="utf-8"
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    nodes = {
+        node["id"]: node
+        for node in graph["nodes"]
+    }
+
+    inheritance = [
+        rel for rel in graph["relationships"]
+        if rel["type"] == "INHERITS"
+    ]
+
+    assert len(inheritance) == 1
+
+    relationship = inheritance[0]
+
+    assert nodes[relationship["source"]]["name"] == "SavingsAccount"
+    assert nodes[relationship["source"]]["file"] == "services.py"
+
+    assert nodes[relationship["target"]]["name"] == "Account"
+    assert nodes[relationship["target"]]["file"] == "models.py"
+
+
+def test_cross_file_class_inheritance_with_import_alias(tmp_path):
+    models_source = """
+class Account:
+    pass
+"""
+
+    services_source = """
+from models import Account as Base
+
+class SavingsAccount(Base):
+    pass
+"""
+
+    (tmp_path / "models.py").write_text(
+        models_source, encoding="utf-8"
+    )
+    (tmp_path / "services.py").write_text(
+        services_source, encoding="utf-8"
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    nodes = {
+        node["id"]: node
+        for node in graph["nodes"]
+    }
+
+    inheritance = [
+        rel for rel in graph["relationships"]
+        if rel["type"] == "INHERITS"
+    ]
+
+    assert len(inheritance) == 1
+
+    relationship = inheritance[0]
+
+    assert nodes[relationship["source"]]["name"] == "SavingsAccount"
+    assert nodes[relationship["target"]]["name"] == "Account"
+    assert nodes[relationship["target"]]["file"] == "models.py"

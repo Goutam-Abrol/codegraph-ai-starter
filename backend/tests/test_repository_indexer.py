@@ -3,13 +3,11 @@ from codegraph_ai.services.repository_indexer import RepositoryIndexer
 
 
 def test_excluded_directories_are_not_indexed(tmp_path):
-    # Create a normal Python file.
     (tmp_path / "main.py").write_text(
         "def main():\n    pass\n",
         encoding="utf-8",
     )
 
-    # Create Python files inside excluded directories.
     excluded_dirs = [
         ".git",
         ".venv",
@@ -31,10 +29,8 @@ def test_excluded_directories_are_not_indexed(tmp_path):
             encoding="utf-8",
         )
 
-    # Run indexer.
     result = RepositoryIndexer().index(str(tmp_path))
 
-    # Only main.py should be indexed.
     indexed_paths = [file["path"] for file in result["files"]]
 
     assert indexed_paths == ["main.py"]
@@ -43,8 +39,6 @@ def test_excluded_directories_are_not_indexed(tmp_path):
 
 
 def test_symbolic_link_directories_are_not_indexed(tmp_path):
-    from pathlib import Path
-
     workspace = tmp_path / "workspace"
     outside = tmp_path / "outside"
 
@@ -75,8 +69,6 @@ def test_symbolic_link_directories_are_not_indexed(tmp_path):
 
 
 def test_oversized_files_are_skipped(tmp_path):
-    from codegraph_ai.services.repository_indexer import RepositoryIndexer
-
     (tmp_path / "main.py").write_text(
         "def main(): pass\n",
         encoding="utf-8",
@@ -97,8 +89,6 @@ def test_oversized_files_are_skipped(tmp_path):
 
 
 def test_total_repository_size_limit_is_enforced(tmp_path):
-    from codegraph_ai.services.repository_indexer import RepositoryIndexer
-
     indexer = RepositoryIndexer()
 
     indexer.MAX_TOTAL_SIZE = 30
@@ -119,6 +109,8 @@ def test_total_repository_size_limit_is_enforced(tmp_path):
     assert result["summary"]["files_indexed"] == 1
     assert result["summary"]["total_size_bytes"] == 20
     assert result["summary"]["skipped_files"] == 1
+
+
 def test_function_calls_are_extracted(tmp_path):
     source = """
 def helper():
@@ -144,3 +136,99 @@ def main():
     assert calls[0]["caller"] == "main"
     assert calls[0]["callee"] == "helper"
     assert calls[0]["line"] == 6
+
+
+def test_class_without_parent_has_no_inheritance(tmp_path):
+    source = """
+class Account:
+    pass
+"""
+
+    (tmp_path / "models.py").write_text(
+        source,
+        encoding="utf-8",
+    )
+
+    result = RepositoryIndexer().index(str(tmp_path))
+
+    assert result["inheritance"] == []
+    assert result["summary"]["inheritance_found"] == 0
+
+
+def test_single_class_inheritance_is_extracted(tmp_path):
+    source = """
+class Account:
+    pass
+
+class SavingsAccount(Account):
+    pass
+"""
+
+    (tmp_path / "models.py").write_text(
+        source,
+        encoding="utf-8",
+    )
+
+    result = RepositoryIndexer().index(str(tmp_path))
+
+    inheritance = result["inheritance"]
+
+    assert len(inheritance) == 1
+    assert inheritance[0]["file"] == "models.py"
+    assert inheritance[0]["child"] == "SavingsAccount"
+    assert inheritance[0]["parent"] == "Account"
+    assert inheritance[0]["line"] == 5
+    assert result["summary"]["inheritance_found"] == 1
+
+
+def test_multiple_class_inheritance_is_extracted(tmp_path):
+    source = """
+class Account:
+    pass
+
+class Auditable:
+    pass
+
+class PremiumAccount(Account, Auditable):
+    pass
+"""
+
+    (tmp_path / "models.py").write_text(
+        source,
+        encoding="utf-8",
+    )
+
+    result = RepositoryIndexer().index(str(tmp_path))
+
+    inheritance = result["inheritance"]
+
+    assert len(inheritance) == 2
+
+    parents = {
+        item["parent"]
+        for item in inheritance
+        if item["child"] == "PremiumAccount"
+    }
+
+    assert parents == {"Account", "Auditable"}
+    assert result["summary"]["inheritance_found"] == 2
+
+
+def test_qualified_parent_expression_is_preserved(tmp_path):
+    source = """
+class SavingsAccount(module.Account):
+    pass
+"""
+
+    (tmp_path / "models.py").write_text(
+        source,
+        encoding="utf-8",
+    )
+
+    result = RepositoryIndexer().index(str(tmp_path))
+
+    inheritance = result["inheritance"]
+
+    assert len(inheritance) == 1
+    assert inheritance[0]["child"] == "SavingsAccount"
+    assert inheritance[0]["parent"] == "module.Account"

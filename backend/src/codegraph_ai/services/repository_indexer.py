@@ -40,6 +40,7 @@ class RepositoryIndexer:
         symbols = []
         imports = []
         calls = []
+        inheritance = []
 
         total_size = 0
         skipped_files = 0
@@ -106,6 +107,7 @@ class RepositoryIndexer:
                         symbols,
                         imports,
                         calls,
+                        inheritance,
                     )
 
                 except (OSError, ValueError):
@@ -123,6 +125,7 @@ class RepositoryIndexer:
                 "symbols_found": len(symbols),
                 "imports_found": len(imports),
                 "calls_found": len(calls),
+                "inheritance_found": len(inheritance),
                 "total_size_bytes": total_size,
                 "skipped_files": skipped_files,
             },
@@ -130,6 +133,7 @@ class RepositoryIndexer:
             "symbols": symbols,
             "imports": imports,
             "calls": calls,
+            "inheritance": inheritance,
         }
 
     def _extract_nodes(
@@ -140,6 +144,7 @@ class RepositoryIndexer:
         symbols: list,
         imports: list,
         calls: list,
+        inheritance: list,
         scope: str = "",
         function_scope: str = "",
     ) -> None:
@@ -179,6 +184,32 @@ class RepositoryIndexer:
                 if symbol_type == "function":
                     current_function = qualified_name
 
+        # Extract class inheritance.
+        if node.type == "class_definition":
+            name_node = node.child_by_field_name("name")
+            superclasses_node = node.child_by_field_name("superclasses")
+
+            if name_node is not None and superclasses_node is not None:
+                class_name = source[
+                    name_node.start_byte:name_node.end_byte
+                ].decode("utf-8", errors="replace")
+
+                qualified_class_name = (
+                    f"{scope}.{class_name}" if scope else class_name
+                )
+
+                for parent_node in superclasses_node.named_children:
+                    parent_name = source[
+                        parent_node.start_byte:parent_node.end_byte
+                    ].decode("utf-8", errors="replace")
+
+                    inheritance.append({
+                        "file": file_path,
+                        "child": qualified_class_name,
+                        "parent": parent_name,
+                        "line": node.start_point.row + 1,
+                    })
+
         # Extract imports.
         if node.type in {
             "import_statement",
@@ -217,6 +248,7 @@ class RepositoryIndexer:
                 symbols,
                 imports,
                 calls,
+                inheritance,
                 current_scope,
                 current_function,
             )
