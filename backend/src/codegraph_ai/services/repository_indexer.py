@@ -41,6 +41,7 @@ class RepositoryIndexer:
         imports = []
         calls = []
         inheritance = []
+        instantiations = []
 
         total_size = 0
         skipped_files = 0
@@ -108,6 +109,7 @@ class RepositoryIndexer:
                         imports,
                         calls,
                         inheritance,
+                        instantiations,
                     )
 
                 except (OSError, ValueError):
@@ -126,6 +128,7 @@ class RepositoryIndexer:
                 "imports_found": len(imports),
                 "calls_found": len(calls),
                 "inheritance_found": len(inheritance),
+                "instantiations_found": len(instantiations),
                 "total_size_bytes": total_size,
                 "skipped_files": skipped_files,
             },
@@ -134,6 +137,7 @@ class RepositoryIndexer:
             "imports": imports,
             "calls": calls,
             "inheritance": inheritance,
+            "instantiations": instantiations,
         }
 
     def _extract_nodes(
@@ -145,6 +149,7 @@ class RepositoryIndexer:
         imports: list,
         calls: list,
         inheritance: list,
+        instantiations: list,
         scope: str = "",
         function_scope: str = "",
     ) -> None:
@@ -239,6 +244,20 @@ class RepositoryIndexer:
                     "line": node.start_point.row + 1,
                 })
 
+        # Extract potential class instantiations.
+        if node.type == "call" and current_function:
+            function_node = node.child_by_field_name("function")
+
+            if function_node is not None:
+                instantiations.append({
+                    "file": file_path,
+                    "caller": current_function,
+                    "class_name": source[
+                        function_node.start_byte:function_node.end_byte
+                    ].decode("utf-8", errors="replace"),
+                    "line": node.start_point.row + 1,
+                })
+
         # Recursively traverse child nodes.
         for child in node.children:
             self._extract_nodes(
@@ -249,6 +268,7 @@ class RepositoryIndexer:
                 imports,
                 calls,
                 inheritance,
+                instantiations,
                 current_scope,
                 current_function,
             )

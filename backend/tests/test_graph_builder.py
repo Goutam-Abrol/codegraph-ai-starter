@@ -393,6 +393,7 @@ def main():
 # INHERITANCE TESTS
 # --------------------------------------------------
 
+
 def test_same_file_class_inheritance(tmp_path):
     source = """
 class Account:
@@ -559,3 +560,161 @@ class SavingsAccount(Base):
     assert nodes[relationship["source"]]["name"] == "SavingsAccount"
     assert nodes[relationship["target"]]["name"] == "Account"
     assert nodes[relationship["target"]]["file"] == "models.py"
+
+
+# --------------------------------------------------
+# INSTANTIATION TESTS
+# --------------------------------------------------
+
+
+def test_same_file_class_instantiation(tmp_path):
+    source = """
+class Account:
+    pass
+
+def create_account():
+    return Account()
+"""
+
+    (tmp_path / "models.py").write_text(source, encoding="utf-8")
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    nodes = {node["id"]: node for node in graph["nodes"]}
+
+    instantiations = [
+        rel for rel in graph["relationships"]
+        if rel["type"] == "INSTANTIATES"
+    ]
+
+    assert len(instantiations) == 1
+
+    relationship = instantiations[0]
+
+    assert nodes[relationship["source"]]["qualified_name"] == "create_account"
+    assert nodes[relationship["target"]]["name"] == "Account"
+    assert graph["summary"]["instantiates_relationships"] == 1
+
+
+def test_cross_file_class_instantiation(tmp_path):
+    models_source = """
+class Account:
+    pass
+"""
+
+    services_source = """
+from models import Account
+
+def create_account():
+    return Account()
+"""
+
+    (tmp_path / "models.py").write_text(models_source, encoding="utf-8")
+    (tmp_path / "services.py").write_text(services_source, encoding="utf-8")
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    nodes = {node["id"]: node for node in graph["nodes"]}
+
+    instantiations = [
+        rel for rel in graph["relationships"]
+        if rel["type"] == "INSTANTIATES"
+    ]
+
+    assert len(instantiations) == 1
+
+    relationship = instantiations[0]
+
+    assert nodes[relationship["source"]]["qualified_name"] == "create_account"
+    assert nodes[relationship["target"]]["name"] == "Account"
+    assert nodes[relationship["target"]]["file"] == "models.py"
+
+
+def test_class_instantiation_with_import_alias(tmp_path):
+    models_source = """
+class Account:
+    pass
+"""
+
+    services_source = """
+from models import Account as Savings
+
+def create_account():
+    return Savings()
+"""
+
+    (tmp_path / "models.py").write_text(models_source, encoding="utf-8")
+    (tmp_path / "services.py").write_text(services_source, encoding="utf-8")
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    nodes = {node["id"]: node for node in graph["nodes"]}
+
+    instantiations = [
+        rel for rel in graph["relationships"]
+        if rel["type"] == "INSTANTIATES"
+    ]
+
+    assert len(instantiations) == 1
+
+    relationship = instantiations[0]
+
+    assert nodes[relationship["target"]]["name"] == "Account"
+    assert nodes[relationship["target"]]["file"] == "models.py"
+
+
+def test_class_instantiation_with_module_alias(tmp_path):
+    models_source = """
+class Account:
+    pass
+"""
+
+    services_source = """
+import models as m
+
+def create_account():
+    return m.Account()
+"""
+
+    (tmp_path / "models.py").write_text(models_source, encoding="utf-8")
+    (tmp_path / "services.py").write_text(services_source, encoding="utf-8")
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    nodes = {node["id"]: node for node in graph["nodes"]}
+
+    instantiations = [
+        rel for rel in graph["relationships"]
+        if rel["type"] == "INSTANTIATES"
+    ]
+
+    assert len(instantiations) == 1
+
+    relationship = instantiations[0]
+
+    assert nodes[relationship["target"]]["name"] == "Account"
+    assert nodes[relationship["target"]]["file"] == "models.py"
+
+
+def test_unresolved_class_instantiation_does_not_create_relationship(tmp_path):
+    source = """
+def create_account():
+    return UnknownAccount()
+"""
+
+    (tmp_path / "services.py").write_text(source, encoding="utf-8")
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    instantiations = [
+        rel for rel in graph["relationships"]
+        if rel["type"] == "INSTANTIATES"
+    ]
+
+    assert instantiations == []
+    assert graph["summary"]["instantiates_relationships"] == 0

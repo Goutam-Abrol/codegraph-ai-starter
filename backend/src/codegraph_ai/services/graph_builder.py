@@ -296,10 +296,7 @@ class CodeGraphBuilder:
                     # Example:
                     # from package import models
                     # class SavingsAccount(models.Account):
-                    if (
-                        parent_name.startswith(local_name + ".")
-                        and imported_name
-                    ):
+                    if parent_name.startswith(local_name + "."):
                         remaining_name = parent_name[
                             len(local_name) + 1:
                         ]
@@ -315,15 +312,86 @@ class CodeGraphBuilder:
                 # Example:
                 # import models as m
                 # class SavingsAccount(m.Account):
-                #
-                # Also supports:
-                # from package import models
-                # class SavingsAccount(models.Account):
                 else:
                     prefix = local_name + "."
 
                     if parent_name.startswith(prefix):
                         remaining_name = parent_name[len(prefix):]
+
+                        target_id = find_class_target(
+                            target_file,
+                            remaining_name,
+                        )
+
+                        if target_id:
+                            return target_id
+
+            return None
+
+        # Helper: resolve an instantiated class using imports and aliases.
+        def resolve_instantiated_class(source_file, class_name):
+            class_name = class_name.strip()
+
+            if not class_name:
+                return None
+
+            # First, resolve a class defined in the same file.
+            same_file_target = find_class_target(
+                source_file,
+                class_name,
+            )
+
+            if same_file_target:
+                return same_file_target
+
+            # Then, resolve imported classes and module aliases.
+            bindings = import_bindings_by_file.get(
+                source_file,
+                [],
+            )
+
+            for binding in bindings:
+                local_name = binding["local_name"]
+                target_file = binding["target_file"]
+                imported_name = binding["imported_name"]
+
+                # Example:
+                # from models import Account as Base
+                # Base()
+                if imported_name:
+                    if class_name == local_name:
+                        target_id = find_class_target(
+                            target_file,
+                            imported_name,
+                        )
+
+                        if target_id:
+                            return target_id
+
+                    # Example:
+                    # from package import models
+                    # models.Account()
+                    if class_name.startswith(local_name + "."):
+                        remaining_name = class_name[
+                            len(local_name) + 1:
+                        ]
+
+                        target_id = find_class_target(
+                            target_file,
+                            remaining_name,
+                        )
+
+                        if target_id:
+                            return target_id
+
+                # Example:
+                # import models as m
+                # m.Account()
+                else:
+                    prefix = local_name + "."
+
+                    if class_name.startswith(prefix):
+                        remaining_name = class_name[len(prefix):]
 
                         target_id = find_class_target(
                             target_file,
@@ -405,13 +473,7 @@ class CodeGraphBuilder:
                 continue
 
             # Only Class nodes can participate in inheritance.
-            child_node = next(
-                (
-                    node for node in nodes
-                    if node["id"] == child_id
-                ),
-                None,
-            )
+            child_node = symbol_ids.get(child_id)
 
             if not child_node or child_node["type"] != "Class":
                 continue
@@ -430,7 +492,39 @@ class CodeGraphBuilder:
                 "INHERITS",
             )
 
-        # 7. Return graph.
+        # 7. Resolve class instantiations.
+        for instantiation in index_data.get("instantiations", []):
+            source_file = instantiation.get("file")
+            caller_name = instantiation.get("caller")
+            class_name = instantiation.get("class_name")
+
+            if not source_file or not caller_name or not class_name:
+                continue
+
+            caller_id = symbol_nodes.get(
+                (source_file, caller_name)
+            )
+
+            if not caller_id:
+                continue
+
+            # Only create a relationship when the target
+            # matches an actual indexed class.
+            class_id = resolve_instantiated_class(
+                source_file,
+                class_name,
+            )
+
+            if not class_id:
+                continue
+
+            add_relationship(
+                caller_id,
+                class_id,
+                "INSTANTIATES",
+            )
+
+        # 8. Return graph.
         return {
             "summary": {
                 "nodes": len(nodes),
@@ -440,6 +534,9 @@ class CodeGraphBuilder:
                 "functions": sum(n["type"] == "Function" for n in nodes),
                 "inherits_relationships": sum(
                     r["type"] == "INHERITS" for r in relationships
+                ),
+                "instantiates_relationships": sum(
+                    r["type"] == "INSTANTIATES" for r in relationships
                 ),
             },
             "nodes": nodes,
