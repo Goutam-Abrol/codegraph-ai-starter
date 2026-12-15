@@ -12,7 +12,7 @@ This is the repository's task-level roadmap. It expands the six requested produc
 
 ## Repository evidence snapshot
 
-Snapshot date: **2026-12-10**. Checkout: `main`, commit `1811ac5` (`Fix top-level function call resolution`); the worktree was clean when this roadmap was prepared.
+Snapshot date: **2026-12-15**. Checkout: `main`, commit `73d2372` (`Make repository indexing deterministic and report truncation`); the worktree was clean when this roadmap was prepared.
 
 - The backend is a Python 3.12 FastAPI service. `RepositoryIndexer` uses Tree-sitter Python, applies directory and size limits, and extracts Python files, symbols, imports, calls, inheritance, and potential instantiations.
 - `ImportResolver` uses Python AST and currently resolves common normal, `from`, aliased, package, relative, and submodule imports to indexed files.
@@ -44,11 +44,11 @@ Snapshot date: **2026-12-10**. Checkout: `main`, commit `1811ac5` (`Fix top-leve
 
 ### P1-INDEX-03 — File read failures, parser errors, and accounting
 
-- **Status:** IN PROGRESS
+- **Status:** COMPLETE
 - **Dependencies:** P1-INDEX-01
 - **Acceptance criteria:** Define and test behavior for unreadable/disappearing files, invalid source bytes, parser syntax errors, and per-file failures; ensure each case is reported consistently without corrupting summary totals.
-- **Test evidence:** `has_syntax_errors` is emitted; size-limit tests verify some skipped-file accounting. No dedicated syntax-error, unreadable-file, or file-race test exists in the current suite.
-- **Remaining limitations:** Failure handling is not fully specified or regression-tested.
+- **Test evidence:** `test_syntax_error_file_is_indexed_and_does_not_stop_indexing`, `test_read_failure_skips_file_and_continues_indexing`, `test_invalid_utf8_file_is_handled_without_stopping_indexing`, and `test_extraction_failure_does_not_leave_partial_records_or_corrupt_summary` pass. The extraction-failure test passed individually (**1 passed**); `tests/test_repository_indexer.py` passed (**17 passed**); full backend `.venv/bin/python -m pytest -v` passed (**47 passed, 1 warning**). `git diff --check` exited 0. Final review found no unrelated changes or weakened existing tests.
+- **Remaining limitations:** The read-failure test injects an `OSError` from `Path.read_bytes`; a separate test for a file disappearing during traversal was not performed. The existing per-file exception boundary handles `OSError` and `ValueError`; other exception types are not converted into skipped-file results.
 
 ### P1-SYMBOL-01 — Python symbols and lexical structure
 

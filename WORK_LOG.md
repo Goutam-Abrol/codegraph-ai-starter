@@ -25,3 +25,12 @@ This log records verified repository work. Dates use UTC. Each entry records the
 - **Tests and results:** The four focused cap/order tests passed (`4 passed`). The complete indexer module passed (`13 passed`). Full backend `.venv/bin/python -m pytest -v -s` passed (`43 passed, 1 warning`). A sandbox run stalled at `tests/test_api.py::test_health`; the same suite completed outside the sandbox restriction. The warning is Starlette's deprecation notice for `httpx` with `starlette.testclient`.
 - **Limitations:** Symlink classification requires a symlink-status check for encountered `.py` paths. Unvisited candidates receive no file-size `stat`, read, or parse. The summary counts remaining non-symlink `.py` candidates discovered during traversal.
 - **Next task:** `P1-INDEX-03` — specify and test file-read failures, parser errors, and per-file accounting.
+
+## 2026-12-15 — P1-INDEX-03
+
+- **Summary:** Added per-file rollback checkpoints for the file list and five extraction collections, plus `total_size`. When the existing `(OSError, ValueError)` handler catches a per-file failure, it restores those checkpoints, increments `skipped_files` once, and proceeds to later files. Syntax-error and invalid-UTF-8 source remain indexed with `has_syntax_errors` set from the Tree-sitter result.
+- **Changed files:** `backend/src/codegraph_ai/services/repository_indexer.py`; `backend/tests/test_repository_indexer.py`; `ROADMAP.md`; `WORK_LOG.md`.
+- **Tests and results:** The extraction rollback regression passed individually (**1 passed**). The complete indexer module `.venv/bin/python -m pytest tests/test_repository_indexer.py -q --tb=short` passed (**17 passed**). The full backend suite `.venv/bin/python -m pytest -v` passed (**47 passed, 1 warning**). The warning was Starlette's deprecation warning about `httpx` with `starlette.testclient`. Final `git diff --check` exited 0 with no output.
+- **Review:** Final code review approved the rollback checkpoints, exception boundary, preservation of `MAX_FILES`/truncation and parser behavior, and four focused regression tests. No unrelated changes or weakened existing tests were found.
+- **Limitations:** The read-failure regression simulates an `OSError` from `Path.read_bytes`; a separate test for a file disappearing during traversal was not performed. Exceptions other than `OSError` and `ValueError` remain outside the per-file skip boundary.
+- **Next task:** `P1-SYMBOL-01` — verify Python symbol and lexical-scope extraction.

@@ -78,6 +78,14 @@ class RepositoryIndexer:
 
                 relative_path = path.relative_to(root)
 
+                files_checkpoint = len(files)
+                symbols_checkpoint = len(symbols)
+                imports_checkpoint = len(imports)
+                calls_checkpoint = len(calls)
+                inheritance_checkpoint = len(inheritance)
+                instantiations_checkpoint = len(instantiations)
+                total_size_checkpoint = total_size
+
                 try:
                     size = path.stat().st_size
 
@@ -115,6 +123,13 @@ class RepositoryIndexer:
                     )
 
                 except (OSError, ValueError):
+                    del files[files_checkpoint:]
+                    del symbols[symbols_checkpoint:]
+                    del imports[imports_checkpoint:]
+                    del calls[calls_checkpoint:]
+                    del inheritance[inheritance_checkpoint:]
+                    del instantiations[instantiations_checkpoint:]
+                    total_size = total_size_checkpoint
                     skipped_files += 1
                     continue
         return {

@@ -114,6 +114,166 @@ def test_total_repository_size_limit_is_enforced(tmp_path):
     assert result["summary"]["skipped_files"] == 1
 
 
+def test_syntax_error_file_is_indexed_and_does_not_stop_indexing(tmp_path):
+    invalid_source = b"def broken(:\n    pass\n"
+    invalid_path = tmp_path / "invalid.py"
+    invalid_path.write_bytes(invalid_source)
+
+    indexer = RepositoryIndexer()
+    result = indexer.index(str(tmp_path))
+
+    assert [file["path"] for file in result["files"]] == ["invalid.py"]
+    assert result["files"][0]["has_syntax_errors"] is True
+    assert result["summary"]["files_indexed"] == 1
+    assert result["summary"]["skipped_files"] == 0
+    assert result["summary"]["total_size_bytes"] == len(invalid_source)
+
+    valid_source = b"value = 1\n"
+    (tmp_path / "valid.py").write_bytes(valid_source)
+
+    result = indexer.index(str(tmp_path))
+
+    assert [file["path"] for file in result["files"]] == [
+        "invalid.py",
+        "valid.py",
+    ]
+    assert result["files"][0]["has_syntax_errors"] is True
+    assert result["files"][1]["has_syntax_errors"] is False
+    assert result["summary"]["files_indexed"] == 2
+    assert result["summary"]["skipped_files"] == 0
+    assert result["summary"]["total_size_bytes"] == len(invalid_source) + len(
+        valid_source
+    )
+
+
+def test_read_failure_skips_file_and_continues_indexing(tmp_path, monkeypatch):
+    unreadable_path = tmp_path / "a_unreadable.py"
+    valid_path = tmp_path / "b_valid.py"
+    unreadable_path.write_bytes(b"unreadable = True\n")
+    valid_source = b"value = 1\n"
+    valid_path.write_bytes(valid_source)
+
+    original_read_bytes = Path.read_bytes
+
+    def fail_read_for_one_file(path):
+        if path == unreadable_path:
+            raise OSError("simulated file read failure")
+        return original_read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", fail_read_for_one_file)
+
+    result = RepositoryIndexer().index(str(tmp_path))
+
+    assert [file["path"] for file in result["files"]] == ["b_valid.py"]
+    assert result["summary"]["skipped_files"] == 1
+    assert result["summary"]["files_indexed"] == 1
+    assert result["summary"]["total_size_bytes"] == len(valid_source)
+
+
+def test_invalid_utf8_file_is_handled_without_stopping_indexing(tmp_path):
+    invalid_source = b"value = \xff\n"
+    valid_source = b"value = 1\n"
+    (tmp_path / "invalid.py").write_bytes(invalid_source)
+    (tmp_path / "valid.py").write_bytes(valid_source)
+
+    result = RepositoryIndexer().index(str(tmp_path))
+
+    assert [file["path"] for file in result["files"]] == [
+        "invalid.py",
+        "valid.py",
+    ]
+    assert result["files"][0]["has_syntax_errors"] is True
+    assert result["files"][1]["has_syntax_errors"] is False
+    assert result["summary"]["files_indexed"] == 2
+    assert result["summary"]["skipped_files"] == 0
+    assert result["summary"]["total_size_bytes"] == len(invalid_source) + len(
+        valid_source
+    )
+
+
+def test_extraction_failure_does_not_leave_partial_records_or_corrupt_summary(
+    tmp_path,
+    monkeypatch,
+):
+    failing_path = tmp_path / "a_failing.py"
+    valid_path = tmp_path / "b_valid.py"
+    failing_path.write_text("value = 1\n", encoding="utf-8")
+    valid_source = "def valid_function():\n    return 1\n"
+    valid_path.write_text(valid_source, encoding="utf-8")
+
+    indexer = RepositoryIndexer()
+    original_extract_nodes = indexer._extract_nodes
+
+    def fail_after_partial_extraction(
+        node,
+        source,
+        file_path,
+        symbols,
+        imports,
+        calls,
+        inheritance,
+        instantiations,
+        scope="",
+        function_scope="",
+    ):
+        if file_path == "a_failing.py":
+            marker = {"file": file_path, "marker": True}
+            symbols.append(marker.copy())
+            imports.append(marker.copy())
+            calls.append(marker.copy())
+            inheritance.append(marker.copy())
+            instantiations.append(marker.copy())
+            raise ValueError("simulated extraction failure")
+
+        original_extract_nodes(
+            node,
+            source,
+            file_path,
+            symbols,
+            imports,
+            calls,
+            inheritance,
+            instantiations,
+            scope,
+            function_scope,
+        )
+
+    monkeypatch.setattr(indexer, "_extract_nodes", fail_after_partial_extraction)
+
+    result = indexer.index(str(tmp_path))
+
+    assert [file["path"] for file in result["files"]] == ["b_valid.py"]
+    assert result["summary"]["skipped_files"] == 1
+    assert result["summary"]["files_indexed"] == 1
+    assert result["summary"]["total_size_bytes"] == len(valid_source.encode("utf-8"))
+
+    for collection_name in (
+        "symbols",
+        "imports",
+        "calls",
+        "inheritance",
+        "instantiations",
+    ):
+        assert all(
+            record.get("file") != "a_failing.py"
+            for record in result[collection_name]
+        )
+
+    assert any(
+        symbol["file"] == "b_valid.py"
+        and symbol["name"] == "valid_function"
+        and symbol["type"] == "function"
+        for symbol in result["symbols"]
+    )
+    assert result["summary"]["symbols_found"] == len(result["symbols"])
+    assert result["summary"]["imports_found"] == len(result["imports"])
+    assert result["summary"]["calls_found"] == len(result["calls"])
+    assert result["summary"]["inheritance_found"] == len(result["inheritance"])
+    assert result["summary"]["instantiations_found"] == len(
+        result["instantiations"]
+    )
+
+
 def test_max_files_limit_selects_files_deterministically_and_reports_truncation(
     tmp_path,
     monkeypatch,
