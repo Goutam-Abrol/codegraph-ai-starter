@@ -45,6 +45,7 @@ class RepositoryIndexer:
 
         total_size = 0
         skipped_files = 0
+        unvisited_files = 0
 
         # Traverse directories from top to bottom.
         for current_root, dirs, filenames in os.walk(
@@ -53,14 +54,14 @@ class RepositoryIndexer:
             followlinks=False,
         ):
             # Exclude unwanted directories and symbolic links.
-            dirs[:] = [
+            dirs[:] = sorted(
                 directory
                 for directory in dirs
                 if directory not in self.EXCLUDED_DIRS
                 and not (Path(current_root) / directory).is_symlink()
-            ]
+            )
 
-            for filename in filenames:
+            for filename in sorted(filenames):
                 if not filename.endswith(".py"):
                     continue
 
@@ -72,7 +73,8 @@ class RepositoryIndexer:
                     continue
 
                 if len(files) >= self.MAX_FILES:
-                    break
+                    unvisited_files += 1
+                    continue
 
                 relative_path = path.relative_to(root)
 
@@ -115,11 +117,6 @@ class RepositoryIndexer:
                 except (OSError, ValueError):
                     skipped_files += 1
                     continue
-
-            # Stop once the file limit is reached.
-            if len(files) >= self.MAX_FILES:
-                break
-
         return {
             "workspace": str(root),
             "summary": {
@@ -131,6 +128,9 @@ class RepositoryIndexer:
                 "instantiations_found": len(instantiations),
                 "total_size_bytes": total_size,
                 "skipped_files": skipped_files,
+                "truncated": unvisited_files > 0,
+                "truncation_reason": "max_files" if unvisited_files else None,
+                "unvisited_files": unvisited_files,
             },
             "files": files,
             "symbols": symbols,

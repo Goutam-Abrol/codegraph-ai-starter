@@ -1,4 +1,7 @@
 
+from pathlib import Path
+
+from codegraph_ai.services import repository_indexer
 from codegraph_ai.services.repository_indexer import RepositoryIndexer
 
 
@@ -109,6 +112,120 @@ def test_total_repository_size_limit_is_enforced(tmp_path):
     assert result["summary"]["files_indexed"] == 1
     assert result["summary"]["total_size_bytes"] == 20
     assert result["summary"]["skipped_files"] == 1
+
+
+def test_max_files_limit_selects_files_deterministically_and_reports_truncation(
+    tmp_path,
+    monkeypatch,
+):
+    (tmp_path / "a.py").write_text("a = 1\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("b = 1\n", encoding="utf-8")
+
+    indexer = RepositoryIndexer()
+    indexer.MAX_FILES = 1
+    original_walk = repository_indexer.os.walk
+
+    def reverse_walk(root, topdown=True, followlinks=False):
+        for current_root, dirs, filenames in original_walk(
+            root,
+            topdown=topdown,
+            followlinks=followlinks,
+        ):
+            yield current_root, dirs, sorted(filenames, reverse=True)
+
+    monkeypatch.setattr(repository_indexer.os, "walk", reverse_walk)
+
+    result = indexer.index(str(tmp_path))
+
+    assert [file["path"] for file in result["files"]] == ["a.py"]
+    assert result["summary"]["truncated"] is True
+    assert result["summary"]["truncation_reason"] == "max_files"
+    assert result["summary"]["unvisited_files"] == 1
+    assert result["summary"]["skipped_files"] == 0
+
+
+def test_max_files_limit_at_exact_end_is_not_truncated(tmp_path):
+    (tmp_path / "a.py").write_text("a = 1\n", encoding="utf-8")
+
+    indexer = RepositoryIndexer()
+    indexer.MAX_FILES = 1
+
+    result = indexer.index(str(tmp_path))
+
+    assert [file["path"] for file in result["files"]] == ["a.py"]
+    assert result["summary"]["truncated"] is False
+    assert result["summary"]["truncation_reason"] is None
+    assert result["summary"]["unvisited_files"] == 0
+
+
+def test_max_files_limit_sorts_directory_traversal(tmp_path, monkeypatch):
+    for directory in ("a_dir", "z_dir"):
+        folder = tmp_path / directory
+        folder.mkdir()
+        (folder / "module.py").write_text("value = 1\n", encoding="utf-8")
+
+    indexer = RepositoryIndexer()
+    indexer.MAX_FILES = 1
+    original_walk = repository_indexer.os.walk
+
+    def reverse_directory_walk(root, topdown=True, followlinks=False):
+        for current_root, dirs, filenames in original_walk(
+            root,
+            topdown=topdown,
+            followlinks=followlinks,
+        ):
+            dirs.sort(reverse=True)
+            yield current_root, dirs, filenames
+
+    monkeypatch.setattr(repository_indexer.os, "walk", reverse_directory_walk)
+
+    result = indexer.index(str(tmp_path))
+
+    assert [file["path"] for file in result["files"]] == ["a_dir/module.py"]
+    assert result["summary"]["truncated"] is True
+    assert result["summary"]["unvisited_files"] == 1
+
+
+def test_max_files_limit_does_not_stat_or_read_unvisited_files(
+    tmp_path,
+    monkeypatch,
+):
+    (tmp_path / "a.py").write_text("a = 1\n", encoding="utf-8")
+    unvisited_path = tmp_path / "b.py"
+    unvisited_path.write_text("b = 1\n", encoding="utf-8")
+
+    indexer = RepositoryIndexer()
+    indexer.MAX_FILES = 1
+    original_walk = repository_indexer.os.walk
+    original_stat = Path.stat
+    original_read_bytes = Path.read_bytes
+
+    def reverse_walk(root, topdown=True, followlinks=False):
+        for current_root, dirs, filenames in original_walk(
+            root,
+            topdown=topdown,
+            followlinks=followlinks,
+        ):
+            yield current_root, dirs, sorted(filenames, reverse=True)
+
+    def guarded_stat(path, *args, **kwargs):
+        if path == unvisited_path and kwargs.get("follow_symlinks", True):
+            raise AssertionError("unvisited candidate must not be statted")
+        return original_stat(path, *args, **kwargs)
+
+    def guarded_read_bytes(path):
+        if path == unvisited_path:
+            raise AssertionError("unvisited candidate must not be read")
+        return original_read_bytes(path)
+
+    monkeypatch.setattr(repository_indexer.os, "walk", reverse_walk)
+    monkeypatch.setattr(Path, "stat", guarded_stat)
+    monkeypatch.setattr(Path, "read_bytes", guarded_read_bytes)
+
+    result = indexer.index(str(tmp_path))
+
+    assert [file["path"] for file in result["files"]] == ["a.py"]
+    assert result["summary"]["unvisited_files"] == 1
 
 
 def test_function_calls_are_extracted(tmp_path):
