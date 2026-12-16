@@ -1,4 +1,6 @@
 
+import ast
+
 from codegraph_ai.services.import_resolver import ImportResolver
 
 
@@ -10,11 +12,33 @@ class CodeGraphBuilder:
         relationships = []
 
         node_ids = set()
-        relationship_ids = set()
+        relationship_by_id = {}
         file_nodes = {}
         symbol_nodes = {}
         symbols_by_name = {}
         classes_by_name = {}
+        source_location_relationship_types = {
+            "CALLS",
+            "IMPORTS",
+            "INHERITS",
+            "INSTANTIATES",
+        }
+
+        def location_from(properties):
+            location = {}
+            file_path = properties.get("file")
+            line = properties.get("line")
+
+            if file_path is not None and file_path != "":
+                location["file"] = file_path
+
+            if line is not None:
+                location["line"] = line
+
+            if "span" in properties:
+                location["span"] = properties["span"]
+
+            return location
 
         def add_node(node_id: str, node_type: str, **properties):
             if node_id not in node_ids:
@@ -25,16 +49,40 @@ class CodeGraphBuilder:
                 })
                 node_ids.add(node_id)
 
-        def add_relationship(source: str, target: str, rel_type: str):
+        def add_relationship(
+            source: str,
+            target: str,
+            rel_type: str,
+            **properties,
+        ):
             relationship_id = (source, target, rel_type)
 
-            if relationship_id not in relationship_ids:
-                relationships.append({
-                    "source": source,
-                    "target": target,
-                    "type": rel_type,
-                })
-                relationship_ids.add(relationship_id)
+            if relationship_id in relationship_by_id:
+                if rel_type in source_location_relationship_types:
+                    relationship = relationship_by_id[relationship_id]
+                    location = location_from(properties)
+
+                    if location:
+                        relationship["locations"].append(location)
+
+                return
+
+            relationship = {
+                "source": source,
+                "target": target,
+                "type": rel_type,
+                **properties,
+            }
+
+            if rel_type in source_location_relationship_types:
+                relationship["locations"] = []
+                location = location_from(properties)
+
+                if location:
+                    relationship["locations"].append(location)
+
+            relationships.append(relationship)
+            relationship_by_id[relationship_id] = relationship
 
         # 1. Create file nodes.
         for file in index_data.get("files", []):
@@ -71,6 +119,7 @@ class CodeGraphBuilder:
                 file=file_path,
                 start_line=symbol.get("start_line"),
                 end_line=symbol.get("end_line"),
+                **({"span": symbol["span"]} if "span" in symbol else {}),
             )
 
             add_relationship(file_id, symbol_id, "CONTAINS")
@@ -125,6 +174,11 @@ class CodeGraphBuilder:
         import_resolver = ImportResolver(list(file_nodes.keys()))
 
         import_bindings_by_file = {}
+        module_binding_events_by_file = {}
+        module_function_definition_events_by_file = {}
+        unresolved_module_import_events_by_file = {}
+        function_binding_events_by_scope = {}
+        module_binding_sequence = 0
 
         for imported in index_data.get("imports", []):
             source_file = imported["file"]
@@ -149,6 +203,9 @@ class CodeGraphBuilder:
                         source_id,
                         target_id,
                         "IMPORTS",
+                        file=imported.get("file"),
+                        line=imported.get("start_line"),
+                        **({"span": imported["span"]} if "span" in imported else {}),
                     )
 
             # Store imported names and aliases.
@@ -157,9 +214,119 @@ class CodeGraphBuilder:
                 statement,
             )
 
+            if not imported.get("scope"):
+                try:
+                    import_tree = ast.parse(statement)
+                except SyntaxError:
+                    import_tree = None
+
+                resolved_local_names = {
+                    binding["local_name"]
+                    for binding in bindings
+                }
+                if import_tree is not None:
+                    for import_node in import_tree.body:
+                        if not isinstance(import_node, ast.ImportFrom):
+                            continue
+
+                        for alias in import_node.names:
+                            if alias.name == "*":
+                                continue
+
+                            local_name = alias.asname or alias.name
+                            if local_name in resolved_local_names:
+                                continue
+
+                            unresolved_module_import_events_by_file.setdefault(
+                                source_file, []
+                            ).append({
+                                "kind": "unresolved_import",
+                                "name": local_name,
+                                "start_byte": imported.get(
+                                    "span", {}
+                                ).get("start_byte"),
+                                "sequence": module_binding_sequence,
+                            })
+                            module_binding_sequence += 1
+
             import_bindings_by_file.setdefault(
                 source_file, []
             ).extend(bindings)
+
+            binding_scope = imported.get("scope")
+            if binding_scope:
+                span = imported.get("span", {})
+                for binding in bindings:
+                    function_binding_events_by_scope.setdefault(
+                        (source_file, binding_scope), []
+                    ).append({
+                        "kind": "import",
+                        "binding": binding,
+                        "start_byte": span.get("start_byte"),
+                        "sequence": module_binding_sequence,
+                    })
+                    module_binding_sequence += 1
+            else:
+                span = imported.get("span", {})
+                for binding in bindings:
+                    module_binding_events_by_file.setdefault(
+                        source_file, []
+                    ).append({
+                        "kind": "import",
+                        "binding": binding,
+                        "start_byte": span.get("start_byte"),
+                        "sequence": module_binding_sequence,
+                    })
+                    module_binding_sequence += 1
+
+        for assignment in index_data.get("assignments", []):
+            source_file = assignment.get("file")
+            if not source_file:
+                continue
+
+            span = assignment.get("span", {})
+            binding_scope = assignment.get("scope")
+            if binding_scope:
+                function_binding_events_by_scope.setdefault(
+                    (source_file, binding_scope), []
+                ).append({
+                    "kind": "assignment",
+                    "name": assignment["name"],
+                    "start_byte": span.get("start_byte"),
+                    "sequence": module_binding_sequence,
+                })
+            else:
+                module_binding_events_by_file.setdefault(
+                    source_file, []
+                ).append({
+                    "kind": "assignment",
+                    "name": assignment["name"],
+                    "start_byte": span.get("start_byte"),
+                    "sequence": module_binding_sequence,
+                })
+            module_binding_sequence += 1
+
+        for symbol in index_data.get("symbols", []):
+            if (
+                symbol.get("type") != "function"
+                or symbol.get("qualified_name") != symbol.get("name")
+            ):
+                continue
+
+            source_file = symbol.get("file")
+            if not source_file:
+                continue
+
+            span = symbol.get("span", {})
+            module_function_definition_events_by_file.setdefault(
+                source_file, []
+            ).append({
+                "kind": "function_definition",
+                "name": symbol["name"],
+                "start_byte": span.get("start_byte"),
+                "sequence": module_binding_sequence,
+            })
+            module_binding_sequence += 1
 
         # Helper: find an unambiguous function in a specific file.
         def find_function_target(
@@ -212,51 +379,138 @@ class CodeGraphBuilder:
 
             return None
 
-        # Helper: resolve calls using imported names and aliases.
-        def resolve_imported_call(caller_file, callee_name):
-            bindings = import_bindings_by_file.get(
-                caller_file, []
+        def resolve_module_export(target_file, imported_name):
+            module_events = [
+                *module_binding_events_by_file.get(target_file, []),
+                *module_function_definition_events_by_file.get(
+                    target_file, []
+                ),
+                *unresolved_module_import_events_by_file.get(
+                    target_file, []
+                ),
+            ]
+            ordered_module_events = sorted(
+                module_events,
+                key=lambda event: (
+                    event["start_byte"] is not None,
+                    event["start_byte"] if event["start_byte"] is not None else 0,
+                    event["sequence"],
+                ),
             )
 
-            for binding in bindings:
+            for event in reversed(ordered_module_events):
+                if (
+                    event["kind"] in {"assignment", "unresolved_import"}
+                    and event["name"] == imported_name
+                ):
+                    return None
+
+                if (
+                    event["kind"] == "function_definition"
+                    and event["name"] == imported_name
+                ):
+                    return find_function_target(
+                        target_file,
+                        imported_name,
+                        top_level_only=True,
+                    )
+
+                if event["kind"] != "import":
+                    continue
+
+                reexport_binding = event["binding"]
+                if reexport_binding["local_name"] != imported_name:
+                    continue
+
+                reexported_name = reexport_binding["imported_name"]
+                if reexported_name != imported_name:
+                    return None
+
+                return find_function_target(
+                    reexport_binding["target_file"],
+                    reexported_name,
+                )
+
+            return find_function_target(target_file, imported_name)
+
+        # Helper: resolve calls using imported names and aliases.
+        def resolve_imported_call(caller_file, caller_name, callee_name):
+            def resolve_binding(binding):
                 local_name = binding["local_name"]
                 target_file = binding["target_file"]
                 imported_name = binding["imported_name"]
 
-                # Example:
-                # from utils import helper as h
-                # h()
                 if imported_name:
-                    if callee_name == local_name:
-                        target_id = find_function_target(
-                            target_file,
-                            imported_name,
-                        )
+                    if callee_name != local_name:
+                        return False, None
 
-                        if target_id:
-                            return target_id
+                    return True, resolve_module_export(
+                        target_file,
+                        imported_name,
+                    )
 
-                # Example:
-                # import utils as u
-                # u.helper()
-                #
-                # Also supports:
-                # from package import utils
-                # utils.helper()
-                else:
-                    prefix = local_name + "."
+                prefix = local_name + "."
+                if not callee_name.startswith(prefix):
+                    return False, None
 
-                    if callee_name.startswith(prefix):
-                        remaining_name = callee_name[len(prefix):]
-                        function_name = remaining_name.rsplit(".", 1)[-1]
+                remaining_name = callee_name[len(prefix):]
+                function_name = remaining_name.rsplit(".", 1)[-1]
+                return True, find_function_target(
+                    target_file,
+                    function_name,
+                )
 
-                        target_id = find_function_target(
-                            target_file,
-                            function_name,
-                        )
+            local_events = function_binding_events_by_scope.get(
+                (caller_file, caller_name), []
+            )
+            ordered_local_events = sorted(
+                local_events,
+                key=lambda event: (
+                    event["start_byte"] is not None,
+                    event["start_byte"] if event["start_byte"] is not None else 0,
+                    event["sequence"],
+                ),
+            )
+            for event in reversed(ordered_local_events):
+                if (
+                    event["kind"] == "assignment"
+                    and (
+                        callee_name == event["name"]
+                        or callee_name.startswith(event["name"] + ".")
+                    )
+                ):
+                    return None
 
-                        if target_id:
-                            return target_id
+                if event["kind"] == "import":
+                    matched, target_id = resolve_binding(event["binding"])
+                    if matched:
+                        return target_id
+
+            module_events = module_binding_events_by_file.get(
+                caller_file, []
+            )
+            ordered_module_events = sorted(
+                module_events,
+                key=lambda event: (
+                    event["start_byte"] is not None,
+                    event["start_byte"] if event["start_byte"] is not None else 0,
+                    event["sequence"],
+                ),
+            )
+            for event in reversed(ordered_module_events):
+                if (
+                    event["kind"] == "assignment"
+                    and (
+                        callee_name == event["name"]
+                        or callee_name.startswith(event["name"] + ".")
+                    )
+                ):
+                    return None
+
+                if event["kind"] == "import":
+                    matched, target_id = resolve_binding(event["binding"])
+                    if matched:
+                        return target_id
 
             return None
 
@@ -449,6 +703,7 @@ class CodeGraphBuilder:
                 # First resolve imported functions and aliases.
                 target_id = resolve_imported_call(
                     caller_file,
+                    caller_name,
                     callee_name,
                 )
 
@@ -465,6 +720,9 @@ class CodeGraphBuilder:
                     caller_id,
                     target_id,
                     "CALLS",
+                    file=call.get("file"),
+                    line=call.get("line"),
+                    **({"span": call["span"]} if "span" in call else {}),
                 )
 
         # 6. Resolve class inheritance.
@@ -501,6 +759,9 @@ class CodeGraphBuilder:
                 child_id,
                 parent_id,
                 "INHERITS",
+                file=inheritance.get("file"),
+                line=inheritance.get("line"),
+                **({"span": inheritance["span"]} if "span" in inheritance else {}),
             )
 
         # 7. Resolve class instantiations.
@@ -533,10 +794,49 @@ class CodeGraphBuilder:
                 caller_id,
                 class_id,
                 "INSTANTIATES",
+                file=instantiation.get("file"),
+                line=instantiation.get("line"),
+                **({"span": instantiation["span"]} if "span" in instantiation else {}),
             )
+
+        # Sort occurrence metadata once after all semantic edges are built.
+        for relationship in relationships:
+            if relationship["type"] not in source_location_relationship_types:
+                continue
+
+            locations = relationship["locations"]
+
+            def location_sort_key(location):
+                span = location.get("span")
+                span = span if isinstance(span, dict) else {}
+                start_byte = span.get("start_byte")
+                end_byte = span.get("end_byte")
+
+                return (
+                    "file" not in location,
+                    location.get("file", ""),
+                    "line" not in location,
+                    location.get("line", 0),
+                    start_byte is None,
+                    start_byte if start_byte is not None else 0,
+                    end_byte is None,
+                    end_byte if end_byte is not None else 0,
+                    "span" not in location,
+                )
+
+            locations.sort(key=location_sort_key)
+
+            first_location = locations[0] if locations else {}
+            relationship["file"] = first_location.get("file")
+            relationship["line"] = first_location.get("line")
+            if "span" in first_location:
+                relationship["span"] = first_location["span"]
+            else:
+                relationship.pop("span", None)
 
         # 8. Return graph.
         return {
+            "schema_version": 1,
             "summary": {
                 "nodes": len(nodes),
                 "relationships": len(relationships),

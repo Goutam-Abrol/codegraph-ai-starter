@@ -47,3 +47,139 @@ def test_workspace_graph(tmp_path):
     assert data["summary"]["functions"] == 1
     assert data["summary"]["nodes"] == 2
     assert data["summary"]["relationships"] == 1
+
+
+def test_workspace_graph_serializes_aggregated_call_locations(tmp_path):
+    from pathlib import Path
+
+    workspace = Path(tmp_path)
+    (workspace / "sample.py").write_text(
+        "def helper():\n    pass\n\ndef main():\n    helper()\n    helper()\n",
+        encoding="utf-8",
+    )
+
+    response = client.post(
+        "/workspace/graph",
+        json={"workspace_path": str(workspace)},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    calls = [
+        relationship
+        for relationship in data["relationships"]
+        if relationship["type"] == "CALLS"
+    ]
+
+    assert calls == [{
+        "source": "symbol:sample.py:main",
+        "target": "symbol:sample.py:helper",
+        "type": "CALLS",
+        "file": "sample.py",
+        "line": 5,
+        "span": {
+            "start_byte": 40,
+            "end_byte": 48,
+            "start_line": 5,
+            "start_column": 5,
+            "end_line": 5,
+            "end_column": 13,
+        },
+        "locations": [
+            {
+                "file": "sample.py",
+                "line": 5,
+                "span": {
+                    "start_byte": 40,
+                    "end_byte": 48,
+                    "start_line": 5,
+                    "start_column": 5,
+                    "end_line": 5,
+                    "end_column": 13,
+                },
+            },
+            {
+                "file": "sample.py",
+                "line": 6,
+                "span": {
+                    "start_byte": 53,
+                    "end_byte": 61,
+                    "start_line": 6,
+                    "start_column": 5,
+                    "end_line": 6,
+                    "end_column": 13,
+                },
+            },
+        ],
+    }]
+    assert data["summary"]["relationships"] == 3
+
+
+def test_workspace_graph_serializes_aggregated_call_spans(tmp_path):
+    from pathlib import Path
+
+    workspace = Path(tmp_path)
+    (workspace / "sample.py").write_text(
+        "def helper():\n    pass\n\ndef main():\n    helper(); helper()\n",
+        encoding="utf-8",
+    )
+
+    response = client.post(
+        "/workspace/graph",
+        json={"workspace_path": str(workspace)},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    calls = [
+        relationship
+        for relationship in data["relationships"]
+        if relationship["type"] == "CALLS"
+    ]
+
+    assert data["schema_version"] == 1
+    assert set(data) == {
+        "schema_version", "summary", "nodes", "relationships"
+    }
+    assert calls == [{
+        "source": "symbol:sample.py:main",
+        "target": "symbol:sample.py:helper",
+        "type": "CALLS",
+        "file": "sample.py",
+        "line": 5,
+        "span": {
+            "start_byte": 40,
+            "end_byte": 48,
+            "start_line": 5,
+            "start_column": 5,
+            "end_line": 5,
+            "end_column": 13,
+        },
+        "locations": [
+            {
+                "file": "sample.py",
+                "line": 5,
+                "span": {
+                    "start_byte": 40,
+                    "end_byte": 48,
+                    "start_line": 5,
+                    "start_column": 5,
+                    "end_line": 5,
+                    "end_column": 13,
+                },
+            },
+            {
+                "file": "sample.py",
+                "line": 5,
+                "span": {
+                    "start_byte": 50,
+                    "end_byte": 58,
+                    "start_line": 5,
+                    "start_column": 15,
+                    "end_line": 5,
+                    "end_column": 23,
+                },
+            },
+        ],
+    }]
+    assert data["summary"]["relationships"] == 3

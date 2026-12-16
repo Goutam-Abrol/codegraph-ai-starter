@@ -8,13 +8,23 @@ class ImportResolver:
 
     def __init__(self, file_paths: list[str]):
         self.file_paths = set(file_paths)
-        self.module_to_file = {}
+        module_paths = {}
 
-        for file_path in file_paths:
+        for file_path in self.file_paths:
             module_name = self._path_to_module(file_path)
 
             if module_name:
-                self.module_to_file[module_name] = file_path
+                module_paths.setdefault(module_name, set()).add(file_path)
+
+        self.ambiguous_modules = {
+            module_name
+            for module_name, candidates in module_paths.items()
+            if len(candidates) > 1
+        }
+        self.module_to_file = {}
+        for module_name, candidates in module_paths.items():
+            if len(candidates) == 1:
+                self.module_to_file[module_name] = next(iter(candidates))
 
     @staticmethod
     def _path_to_module(file_path: str) -> str | None:
@@ -67,6 +77,7 @@ class ImportResolver:
                 )
 
                 submodule_targets = set()
+                has_ambiguous_submodule = False
 
                 # First, check whether imported names are submodules.
                 for alias in node.names:
@@ -79,6 +90,10 @@ class ImportResolver:
                         else alias.name
                     )
 
+                    if submodule in self.ambiguous_modules:
+                        has_ambiguous_submodule = True
+                        continue
+
                     target = self.module_to_file.get(submodule)
 
                     if target and target != source_file:
@@ -89,7 +104,7 @@ class ImportResolver:
                     resolved.update(submodule_targets)
 
                 # Otherwise, resolve the base module.
-                elif module:
+                elif module and not has_ambiguous_submodule:
                     target = self.module_to_file.get(module)
 
                     if target and target != source_file:
@@ -144,6 +159,9 @@ class ImportResolver:
                         else alias.name
                     )
 
+                    if submodule in self.ambiguous_modules:
+                        continue
+
                     # Prefer an imported submodule.
                     target_file = self.module_to_file.get(submodule)
                     imported_name = None
@@ -151,6 +169,8 @@ class ImportResolver:
                     # Otherwise, treat it as a symbol imported
                     # from the base module.
                     if not target_file:
+                        if module in self.ambiguous_modules:
+                            continue
                         target_file = self.module_to_file.get(module)
                         imported_name = alias.name
 

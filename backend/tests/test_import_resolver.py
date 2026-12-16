@@ -95,3 +95,10 @@ def test_invalid_import():
     )
 
     assert result == []
+
+
+def test_duplicate_module_names_are_left_unresolved():
+    resolver = ImportResolver(["main.py", "utils.py", "src/utils.py"])
+
+    assert resolver.resolve("main.py", "import utils") == []
+    assert resolver.resolve_import_bindings("main.py", "import utils") == []

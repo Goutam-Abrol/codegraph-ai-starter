@@ -114,6 +114,305 @@ def test_total_repository_size_limit_is_enforced(tmp_path):
     assert result["summary"]["skipped_files"] == 1
 
 
+def test_nested_symbols_have_lexical_qualified_names_and_source_spans(tmp_path):
+    source = (
+        "def outer():\n"
+        "    def inner():\n"
+        "        return 1\n"
+        "    class InnerClass:\n"
+        "        def method(self):\n"
+        "            return 2\n"
+        "    return inner()\n"
+        "class Worker:\n"
+        "    def reset(self):\n"
+        "        pass\n"
+    )
+    (tmp_path / "symbols.py").write_text(source, encoding="utf-8")
+
+    result = RepositoryIndexer().index(str(tmp_path))
+
+    symbols = result["symbols"]
+    assert [
+        {
+            "name": symbol["name"],
+            "qualified_name": symbol["qualified_name"],
+            "type": symbol["type"],
+            "start_line": symbol["start_line"],
+            "end_line": symbol["end_line"],
+        }
+        for symbol in symbols
+    ] == [
+        {
+            "name": "outer",
+            "qualified_name": "outer",
+            "type": "function",
+            "start_line": 1,
+            "end_line": 7,
+        },
+        {
+            "name": "inner",
+            "qualified_name": "outer.inner",
+            "type": "function",
+            "start_line": 2,
+            "end_line": 3,
+        },
+        {
+            "name": "InnerClass",
+            "qualified_name": "outer.InnerClass",
+            "type": "class",
+            "start_line": 4,
+            "end_line": 6,
+        },
+        {
+            "name": "method",
+            "qualified_name": "outer.InnerClass.method",
+            "type": "function",
+            "start_line": 5,
+            "end_line": 6,
+        },
+        {
+            "name": "Worker",
+            "qualified_name": "Worker",
+            "type": "class",
+            "start_line": 8,
+            "end_line": 10,
+        },
+        {
+            "name": "reset",
+            "qualified_name": "Worker.reset",
+            "type": "function",
+            "start_line": 9,
+            "end_line": 10,
+        },
+    ]
+
+    assert symbols[1]["qualified_name"].rsplit(".", 1)[0] == symbols[0][
+        "qualified_name"
+    ]
+    assert symbols[2]["qualified_name"].rsplit(".", 1)[0] == symbols[0][
+        "qualified_name"
+    ]
+    assert symbols[3]["qualified_name"].rsplit(".", 1)[0] == symbols[2][
+        "qualified_name"
+    ]
+    assert symbols[5]["qualified_name"].rsplit(".", 1)[0] == symbols[4][
+        "qualified_name"
+    ]
+
+
+def test_async_functions_are_extracted_with_lexical_scopes_and_spans(tmp_path):
+    source = (
+        "async def top_async():\n"
+        "    return 1\n"
+        "class Worker:\n"
+        "    async def refresh(self):\n"
+        "        return 2\n"
+        "def outer():\n"
+        "    async def inner():\n"
+        "        return 3\n"
+        "    return inner()\n"
+    )
+    (tmp_path / "async_symbols.py").write_text(source, encoding="utf-8")
+
+    result = RepositoryIndexer().index(str(tmp_path))
+
+    assert [
+        {
+            "name": symbol["name"],
+            "qualified_name": symbol["qualified_name"],
+            "type": symbol["type"],
+            "start_line": symbol["start_line"],
+            "end_line": symbol["end_line"],
+        }
+        for symbol in result["symbols"]
+    ] == [
+        {
+            "name": "top_async",
+            "qualified_name": "top_async",
+            "type": "function",
+            "start_line": 1,
+            "end_line": 2,
+        },
+        {
+            "name": "Worker",
+            "qualified_name": "Worker",
+            "type": "class",
+            "start_line": 3,
+            "end_line": 5,
+        },
+        {
+            "name": "refresh",
+            "qualified_name": "Worker.refresh",
+            "type": "function",
+            "start_line": 4,
+            "end_line": 5,
+        },
+        {
+            "name": "outer",
+            "qualified_name": "outer",
+            "type": "function",
+            "start_line": 6,
+            "end_line": 9,
+        },
+        {
+            "name": "inner",
+            "qualified_name": "outer.inner",
+            "type": "function",
+            "start_line": 7,
+            "end_line": 8,
+        },
+    ]
+
+
+def test_decorated_symbol_span_includes_decorator_and_uses_utf8_byte_columns(
+    tmp_path,
+):
+    source = (
+        "# λ\n"
+        "@mark\n"
+        "def greet():\n"
+        "    return \"λ\"\n"
+    )
+    (tmp_path / "decorated.py").write_text(source, encoding="utf-8")
+
+    result = RepositoryIndexer().index(str(tmp_path))
+
+    assert result["symbols"] == [{
+        "file": "decorated.py",
+        "name": "greet",
+        "qualified_name": "greet",
+        "type": "function",
+        "start_line": 3,
+        "end_line": 4,
+        "span": {
+            "start_byte": 5,
+            "end_byte": 39,
+            "start_line": 2,
+            "start_column": 1,
+            "end_line": 4,
+            "end_column": 16,
+        },
+    }]
+
+
+def test_repeated_same_scope_declarations_are_preserved_with_source_spans(
+    tmp_path,
+):
+    source = (
+        "def duplicate():\n"
+        "    return 1\n"
+        "def duplicate():\n"
+        "    return 2\n"
+        "class Worker:\n"
+        "    def reset(self):\n"
+        "        return 1\n"
+        "    def reset(self):\n"
+        "        return 2\n"
+    )
+    (tmp_path / "repeated_symbols.py").write_text(source, encoding="utf-8")
+
+    result = RepositoryIndexer().index(str(tmp_path))
+    symbols = result["symbols"]
+
+    assert [
+        {
+            "name": symbol["name"],
+            "qualified_name": symbol["qualified_name"],
+            "type": symbol["type"],
+            "start_line": symbol["start_line"],
+            "end_line": symbol["end_line"],
+        }
+        for symbol in symbols
+    ] == [
+        {
+            "name": "duplicate",
+            "qualified_name": "duplicate",
+            "type": "function",
+            "start_line": 1,
+            "end_line": 2,
+        },
+        {
+            "name": "duplicate",
+            "qualified_name": "duplicate",
+            "type": "function",
+            "start_line": 3,
+            "end_line": 4,
+        },
+        {
+            "name": "Worker",
+            "qualified_name": "Worker",
+            "type": "class",
+            "start_line": 5,
+            "end_line": 9,
+        },
+        {
+            "name": "reset",
+            "qualified_name": "Worker.reset",
+            "type": "function",
+            "start_line": 6,
+            "end_line": 7,
+        },
+        {
+            "name": "reset",
+            "qualified_name": "Worker.reset",
+            "type": "function",
+            "start_line": 8,
+            "end_line": 9,
+        },
+    ]
+
+    duplicate_functions = [
+        symbol for symbol in symbols if symbol["qualified_name"] == "duplicate"
+    ]
+    duplicate_methods = [
+        symbol for symbol in symbols if symbol["qualified_name"] == "Worker.reset"
+    ]
+
+    assert len(duplicate_functions) == 2
+    assert len(duplicate_methods) == 2
+    assert (
+        duplicate_functions[0]["start_line"],
+        duplicate_functions[0]["end_line"],
+    ) != (
+        duplicate_functions[1]["start_line"],
+        duplicate_functions[1]["end_line"],
+    )
+    assert (
+        duplicate_methods[0]["start_line"],
+        duplicate_methods[0]["end_line"],
+    ) != (
+        duplicate_methods[1]["start_line"],
+        duplicate_methods[1]["end_line"],
+    )
+
+
+def test_multiline_import_statement_has_complete_source_span(tmp_path):
+    source = (
+        "from package import (\n"
+        "    alpha,\n"
+        "    beta,\n"
+        ")\n"
+    )
+    (tmp_path / "imports.py").write_text(source, encoding="utf-8")
+
+    result = RepositoryIndexer().index(str(tmp_path))
+
+    assert result["imports"] == [{
+        "file": "imports.py",
+        "statement": "from package import (\n    alpha,\n    beta,\n)",
+        "start_line": 1,
+        "scope": None,
+        "span": {
+            "start_byte": 0,
+            "end_byte": 44,
+            "start_line": 1,
+            "start_column": 1,
+            "end_line": 4,
+            "end_column": 2,
+        },
+    }]
+
+
 def test_syntax_error_file_is_indexed_and_does_not_stop_indexing(tmp_path):
     invalid_source = b"def broken(:\n    pass\n"
     invalid_path = tmp_path / "invalid.py"
@@ -413,6 +712,110 @@ def main():
     assert calls[0]["caller"] == "main"
     assert calls[0]["callee"] == "helper"
     assert calls[0]["line"] == 6
+
+
+def test_multiline_call_record_has_complete_source_span(tmp_path):
+    source = (
+        "def caller():\n"
+        "    helper(\n"
+        "        1,\n"
+        "        2,\n"
+        "    )\n"
+    )
+    (tmp_path / "calls.py").write_text(source, encoding="utf-8")
+
+    result = RepositoryIndexer().index(str(tmp_path))
+
+    assert result["calls"] == [{
+        "file": "calls.py",
+        "caller": "caller",
+        "callee": "helper",
+        "line": 2,
+        "span": {
+            "start_byte": 18,
+            "end_byte": 53,
+            "start_line": 2,
+            "start_column": 5,
+            "end_line": 5,
+            "end_column": 6,
+        },
+    }]
+
+
+def test_multiline_instantiation_record_has_complete_source_span(tmp_path):
+    source = (
+        "class Widget:\n"
+        "    pass\n"
+        "\n"
+        "def build():\n"
+        "    return Widget(\n"
+        "        1,\n"
+        "    )\n"
+    )
+    (tmp_path / "construction.py").write_text(source, encoding="utf-8")
+
+    result = RepositoryIndexer().index(str(tmp_path))
+
+    assert result["instantiations"] == [{
+        "file": "construction.py",
+        "caller": "build",
+        "class_name": "Widget",
+        "line": 5,
+        "span": {
+            "start_byte": 48,
+            "end_byte": 72,
+            "start_line": 5,
+            "start_column": 12,
+            "end_line": 7,
+            "end_column": 6,
+        },
+    }]
+
+
+def test_multiline_inheritance_records_span_individual_parent_expressions(
+    tmp_path,
+):
+    source = (
+        "class Derived(\n"
+        "    BaseOne,\n"
+        "    package.BaseTwo,\n"
+        "):\n"
+        "    pass\n"
+    )
+    (tmp_path / "models.py").write_text(source, encoding="utf-8")
+
+    result = RepositoryIndexer().index(str(tmp_path))
+
+    assert result["inheritance"] == [
+        {
+            "file": "models.py",
+            "child": "Derived",
+            "parent": "BaseOne",
+            "line": 1,
+            "span": {
+                "start_byte": 19,
+                "end_byte": 26,
+                "start_line": 2,
+                "start_column": 5,
+                "end_line": 2,
+                "end_column": 12,
+            },
+        },
+        {
+            "file": "models.py",
+            "child": "Derived",
+            "parent": "package.BaseTwo",
+            "line": 1,
+            "span": {
+                "start_byte": 32,
+                "end_byte": 47,
+                "start_line": 3,
+                "start_column": 5,
+                "end_line": 3,
+                "end_column": 20,
+            },
+        },
+    ]
 
 
 def test_class_without_parent_has_no_inheritance(tmp_path):

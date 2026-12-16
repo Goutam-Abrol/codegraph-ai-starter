@@ -30,6 +30,17 @@ class RepositoryIndexer:
         language = Language(tree_sitter_python.language())
         self.parser = Parser(language)
 
+    @staticmethod
+    def _source_span(node) -> dict:
+        return {
+            "start_byte": node.start_byte,
+            "end_byte": node.end_byte,
+            "start_line": node.start_point.row + 1,
+            "start_column": node.start_point.column + 1,
+            "end_line": node.end_point.row + 1,
+            "end_column": node.end_point.column + 1,
+        }
+
     def index(self, workspace_path: str) -> dict:
         root = Path(workspace_path).expanduser().resolve()
 
@@ -42,6 +53,7 @@ class RepositoryIndexer:
         calls = []
         inheritance = []
         instantiations = []
+        assignments = []
 
         total_size = 0
         skipped_files = 0
@@ -84,6 +96,7 @@ class RepositoryIndexer:
                 calls_checkpoint = len(calls)
                 inheritance_checkpoint = len(inheritance)
                 instantiations_checkpoint = len(instantiations)
+                assignments_checkpoint = len(assignments)
                 total_size_checkpoint = total_size
 
                 try:
@@ -121,6 +134,12 @@ class RepositoryIndexer:
                         inheritance,
                         instantiations,
                     )
+                    self._extract_assignments(
+                        tree.root_node,
+                        source,
+                        relative_name,
+                        assignments,
+                    )
 
                 except (OSError, ValueError):
                     del files[files_checkpoint:]
@@ -129,6 +148,7 @@ class RepositoryIndexer:
                     del calls[calls_checkpoint:]
                     del inheritance[inheritance_checkpoint:]
                     del instantiations[instantiations_checkpoint:]
+                    del assignments[assignments_checkpoint:]
                     total_size = total_size_checkpoint
                     skipped_files += 1
                     continue
@@ -153,7 +173,103 @@ class RepositoryIndexer:
             "calls": calls,
             "inheritance": inheritance,
             "instantiations": instantiations,
+            "assignments": assignments,
         }
+
+    def _extract_assignments(
+        self,
+        root_node,
+        source: bytes,
+        file_path: str,
+        assignments: list,
+    ) -> None:
+        """Extract simple module and function-scope identifier assignments."""
+        def identifier_targets(target_node):
+            if target_node.type == "identifier":
+                return [target_node]
+
+            if target_node.type in {
+                "pattern_list",
+                "tuple_pattern",
+                "list_pattern",
+            }:
+                targets = []
+                for child in target_node.named_children:
+                    targets.extend(identifier_targets(child))
+                return targets
+
+            return []
+
+        def visit(node, scope="", function_scope=""):
+            current_scope = scope
+            current_function = function_scope
+
+            if node.type in {"class_definition", "function_definition"}:
+                name_node = node.child_by_field_name("name")
+                if name_node is not None:
+                    name = source[
+                        name_node.start_byte:name_node.end_byte
+                    ].decode("utf-8", errors="replace")
+                    current_scope = f"{scope}.{name}" if scope else name
+                    current_function = (
+                        current_scope
+                        if node.type == "function_definition"
+                        else ""
+                    )
+
+            is_augmented_assignment = node.type == "augmented_assignment"
+            is_function_deletion = (
+                node.type == "delete_statement" and current_function
+            )
+            if node.type == "assignment" or (
+                is_augmented_assignment and current_function
+            ) or is_function_deletion:
+                if is_function_deletion:
+                    targets = node.named_children
+                    left_node = (
+                        targets[0]
+                        if len(targets) == 1
+                        and targets[0].type == "identifier"
+                        else None
+                    )
+                else:
+                    left_node = node.child_by_field_name("left")
+                annotation_node = node.child_by_field_name("type")
+                right_node = node.child_by_field_name("right")
+                target_nodes = []
+                if left_node is not None:
+                    if left_node.type == "identifier":
+                        target_nodes = [left_node]
+                    elif (
+                        node.type == "assignment"
+                        and current_function
+                        and left_node.type in {
+                            "pattern_list",
+                            "tuple_pattern",
+                            "list_pattern",
+                        }
+                    ):
+                        target_nodes = identifier_targets(left_node)
+
+                if (
+                    target_nodes
+                    and (annotation_node is None or right_node is not None)
+                    and (current_function or not current_scope)
+                ):
+                    for target_node in target_nodes:
+                        assignments.append({
+                            "file": file_path,
+                            "name": source[
+                                target_node.start_byte:target_node.end_byte
+                            ].decode("utf-8", errors="replace"),
+                            "scope": current_function or None,
+                            "span": self._source_span(node),
+                        })
+
+            for child in node.named_children:
+                visit(child, current_scope, current_function)
+
+        visit(root_node)
 
     def _extract_nodes(
         self,
@@ -190,6 +306,13 @@ class RepositoryIndexer:
                     else "function"
                 )
 
+                span_node = node
+                if (
+                    node.parent is not None
+                    and node.parent.type == "decorated_definition"
+                ):
+                    span_node = node.parent
+
                 symbols.append({
                     "file": file_path,
                     "name": name,
@@ -197,6 +320,7 @@ class RepositoryIndexer:
                     "type": symbol_type,
                     "start_line": node.start_point.row + 1,
                     "end_line": node.end_point.row + 1,
+                    "span": self._source_span(span_node),
                 })
 
                 current_scope = qualified_name
@@ -228,6 +352,7 @@ class RepositoryIndexer:
                         "child": qualified_class_name,
                         "parent": parent_name,
                         "line": node.start_point.row + 1,
+                        "span": self._source_span(parent_node),
                     })
 
         # Extract imports.
@@ -241,6 +366,8 @@ class RepositoryIndexer:
                     node.start_byte:node.end_byte
                 ].decode("utf-8", errors="replace"),
                 "start_line": node.start_point.row + 1,
+                "scope": current_function or None,
+                "span": self._source_span(node),
             })
 
         # Extract function and method calls.
@@ -257,6 +384,7 @@ class RepositoryIndexer:
                     "caller": current_function,
                     "callee": callee,
                     "line": node.start_point.row + 1,
+                    "span": self._source_span(node),
                 })
 
         # Extract potential class instantiations.
@@ -271,6 +399,7 @@ class RepositoryIndexer:
                         function_node.start_byte:function_node.end_byte
                     ].decode("utf-8", errors="replace"),
                     "line": node.start_point.row + 1,
+                    "span": self._source_span(node),
                 })
 
         # Recursively traverse child nodes.
