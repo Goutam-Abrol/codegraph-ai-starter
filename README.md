@@ -6,7 +6,7 @@ CodeGraph AI is a VS Code extension backed by a local FastAPI service. Its curre
 
 The long-term vision is to build an enterprise-aware coding agent that understands large software repositories, analyzes dependencies, identifies change impact, and assists engineering teams through governed AI workflows.
 
-> **Current status:** Repository Intelligence Foundation. The VS Code extension communicates with a local FastAPI backend. Python repository indexing, import resolution, and in-memory graph construction are implemented. Function-call relationships support same-file calls, cross-file calls, imported function aliases, and module aliases. The `/chat` endpoint remains a placeholder. Neo4j persistence, LLM integration, RAG, and autonomous code modifications are not yet implemented.
+> **Current status:** Phase 1, Repository Intelligence, is in progress. The VS Code extension communicates with a local FastAPI backend. Python indexing extracts source spans, imports, calls, inheritance, and potential instantiations; the graph builder returns an in-memory graph with a versioned response envelope. Import and call resolution are partial, with bounded binding-flow support and documented unsupported cases. The latest recorded full backend suite reports **92 passed**. `/chat` remains a placeholder; graph persistence, LLM integration, RAG, and autonomous code modifications are not implemented.
 
 ---
 
@@ -86,6 +86,8 @@ CodeGraph AI is being designed as an enterprise AI engineering platform with:
 - Python class and function extraction.
 - Function-call extraction.
 - Import statement extraction.
+- Source spans for extracted symbols and relationships.
+- Class inheritance and potential instantiation extraction.
 
 ### Import Resolution
 
@@ -115,6 +117,10 @@ The graph builder constructs an in-memory graph containing:
 - `DEFINES`
 - `IMPORTS`
 - `CALLS`
+- `INHERITS`
+- `INSTANTIATES`
+
+`/workspace/graph` returns `schema_version: 1`, a summary, nodes, and relationships. Relationship locations may include source spans. This is a versioned API response, not yet a complete standalone export contract.
 
 ### Function Call Resolution
 
@@ -127,6 +133,7 @@ The current implementation supports:
 - Direct imported function calls.
 - Imported function aliases.
 - Module aliases.
+- Source-ordered module-level rebinding and bounded function-local binding-flow cases.
 
 Examples:
 
@@ -152,6 +159,8 @@ def main():
 ```
 
 These patterns can produce cross-file `CALLS` relationships when the resolver identifies an unambiguous target.
+
+Class inheritance and potential class instantiation relationships are also constructed for supported, resolved cases. These features do not imply full Python MRO, constructor, or dynamic-dispatch analysis.
 
 ---
 
@@ -629,19 +638,7 @@ npm run compile
 
 ### Latest verified test status
 
-The latest recorded complete backend test run reported:
-
-**22 tests passed, 1 warning.**
-
-After that full-suite run, two additional graph-builder tests were added and verified.
-
-The latest graph-builder test run reported:
-
-**10 tests passed.**
-
-The complete backend suite should be rerun after the latest additions to establish the updated total.
-
-A Starlette deprecation warning has previously appeared concerning the use of `httpx` with `starlette.testclient`. It did not cause test failures.
+The latest recorded complete backend command was `.venv/bin/python -m pytest -q --tb=short` from `backend/`; it passed with **92 passed**. The run includes the same-statement duplicate-alias regression. See [WORK_LOG.md](./WORK_LOG.md) for the focused test-first evidence and earlier suite results. Unit/API tests are not a labeled accuracy benchmark.
 
 ---
 
@@ -655,10 +652,9 @@ The current implementation is an early repository intelligence foundation.
 - The graph is constructed in memory.
 - Graph persistence is not implemented.
 - Neo4j integration is not implemented.
-- Inheritance relationships are not yet implemented.
-- Object-instantiation relationships are not yet implemented.
-- Import and function-call resolution do not cover every possible Python edge case.
+- Import and function-call resolution do not cover every possible Python edge case. Multi-hop re-exports, wildcard imports, cycle handling, closures, dynamic bindings, and general control-flow semantics remain unsupported or incomplete.
 - Ambiguous function-name resolution needs additional coverage.
+- The graph integrity validator and complete typed API/export contract are not implemented.
 - Advanced dependency and change-impact analysis is not implemented.
 
 ### AI capabilities
@@ -759,6 +755,8 @@ Completed:
 - `CONTAINS` relationships.
 - `DEFINES` relationships.
 - `IMPORTS` relationships.
+- `INHERITS` relationships.
+- `INSTANTIATES` relationships for resolved potential class constructions.
 - Function-call extraction.
 - Basic `CALLS` relationships.
 - Same-class method-call resolution.
@@ -770,16 +768,14 @@ Completed:
 
 Remaining:
 
-- `INHERITS` relationships.
-- `INSTANTIATES` relationships.
-- More advanced cross-file call resolution.
+- More advanced cross-file call resolution and import semantics.
 - Ambiguous function-name handling.
 - Graph validation and edge-case coverage.
 - Improved graph export.
 - Graph visualization in VS Code.
 - Improved indexing summaries and user experience.
 - End-to-end repository graph testing.
-- Complete architecture and API documentation.
+- Complete typed API/export contract and acceptance coverage.
 
 ### Phase 2: Persistent Polyglot Code Graph
 

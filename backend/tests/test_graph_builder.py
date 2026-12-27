@@ -789,6 +789,524 @@ def test_function_local_assignment_shadows_import_alias(tmp_path):
     assert call_pairs == set()
 
 
+def test_function_local_bindings_are_resolved_at_call_sites(tmp_path):
+    (tmp_path / "alpha.py").write_text(
+        "def target():\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "main.py").write_text(
+        "def run():\n"
+        "    pass\n"
+        "\n"
+        "def assignment_after_call():\n"
+        "    from alpha import target as run\n"
+        "    run()\n"
+        "    run = None\n"
+        "    run()\n"
+        "\n"
+        "def import_after_call():\n"
+        "    run()\n"
+        "    from alpha import target as run\n"
+        "    run()\n",
+        encoding="utf-8",
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    call_edges = sorted(
+        (
+            relationship["source"],
+            relationship["target"],
+            tuple(location["line"] for location in relationship["locations"]),
+        )
+        for relationship in graph["relationships"]
+        if relationship["type"] == "CALLS"
+    )
+
+    assert call_edges == [
+        (
+            "symbol:main.py:assignment_after_call",
+            "symbol:alpha.py:target",
+            (6,),
+        ),
+        (
+            "symbol:main.py:import_after_call",
+            "symbol:alpha.py:target",
+            (13,),
+        ),
+    ]
+
+
+def test_conditional_function_local_imports_keep_all_feasible_targets(tmp_path):
+    (tmp_path / "alpha.py").write_text(
+        "def target():\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "beta.py").write_text(
+        "def target():\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "main.py").write_text(
+        "def caller(flag):\n"
+        "    if flag:\n"
+        "        from alpha import target as run\n"
+        "    else:\n"
+        "        from beta import target as run\n"
+        "    run()\n",
+        encoding="utf-8",
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    call_edges = {
+        (relationship["source"], relationship["target"])
+        for relationship in graph["relationships"]
+        if relationship["type"] == "CALLS"
+    }
+
+    assert call_edges == {
+        ("symbol:main.py:caller", "symbol:alpha.py:target"),
+        ("symbol:main.py:caller", "symbol:beta.py:target"),
+    }
+
+
+def test_literal_boolean_conditions_exclude_infeasible_import_targets(tmp_path):
+    for module in ("alpha", "beta"):
+        (tmp_path / f"{module}.py").write_text(
+            "def target():\n"
+            "    pass\n",
+            encoding="utf-8",
+        )
+    (tmp_path / "main.py").write_text(
+        "def always_true():\n"
+        "    if True:\n"
+        "        from alpha import target as run\n"
+        "    else:\n"
+        "        from beta import target as run\n"
+        "    run()\n"
+        "\n"
+        "def always_false():\n"
+        "    if False:\n"
+        "        from alpha import target as run\n"
+        "    else:\n"
+        "        from beta import target as run\n"
+        "    run()\n"
+        "\n"
+        "def false_without_else():\n"
+        "    from alpha import target as run\n"
+        "    if False:\n"
+        "        from beta import target as run\n"
+        "    run()\n",
+        encoding="utf-8",
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    call_edges = {
+        (relationship["source"], relationship["target"])
+        for relationship in graph["relationships"]
+        if relationship["type"] == "CALLS"
+    }
+
+    assert call_edges == {
+        ("symbol:main.py:always_true", "symbol:alpha.py:target"),
+        ("symbol:main.py:always_false", "symbol:beta.py:target"),
+        ("symbol:main.py:false_without_else", "symbol:alpha.py:target"),
+    }
+
+
+def test_while_loop_preserves_zero_iteration_import_binding(tmp_path):
+    for module in ("alpha", "beta"):
+        (tmp_path / f"{module}.py").write_text(
+            "def target():\n"
+            "    pass\n",
+            encoding="utf-8",
+        )
+    (tmp_path / "main.py").write_text(
+        "def caller(flag):\n"
+        "    from alpha import target as run\n"
+        "    while flag:\n"
+        "        from beta import target as run\n"
+        "        flag = False\n"
+        "    run()\n",
+        encoding="utf-8",
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    call_edges = {
+        (relationship["source"], relationship["target"])
+        for relationship in graph["relationships"]
+        if relationship["type"] == "CALLS"
+    }
+
+    assert call_edges == {
+        ("symbol:main.py:caller", "symbol:alpha.py:target"),
+        ("symbol:main.py:caller", "symbol:beta.py:target"),
+    }
+
+
+def test_try_except_function_local_imports_keep_all_feasible_targets(tmp_path):
+    for module in ("alpha", "beta"):
+        (tmp_path / f"{module}.py").write_text(
+            "def target():\n"
+            "    pass\n",
+            encoding="utf-8",
+        )
+    (tmp_path / "main.py").write_text(
+        "def caller():\n"
+        "    try:\n"
+        "        from beta import target as run\n"
+        "    except ImportError:\n"
+        "        from alpha import target as run\n"
+        "    run()\n",
+        encoding="utf-8",
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    call_edges = {
+        (relationship["source"], relationship["target"])
+        for relationship in graph["relationships"]
+        if relationship["type"] == "CALLS"
+    }
+
+    assert call_edges == {
+        ("symbol:main.py:caller", "symbol:alpha.py:target"),
+        ("symbol:main.py:caller", "symbol:beta.py:target"),
+    }
+
+
+def test_boolean_match_function_local_imports_keep_all_feasible_targets(
+    tmp_path,
+):
+    for module in ("alpha", "beta", "gamma"):
+        (tmp_path / f"{module}.py").write_text(
+            "def target():\n"
+            "    pass\n",
+            encoding="utf-8",
+        )
+    (tmp_path / "main.py").write_text(
+        "def caller(flag):\n"
+        "    from gamma import target as run\n"
+        "    match flag:\n"
+        "        case True:\n"
+        "            from alpha import target as run\n"
+        "        case False:\n"
+        "            from beta import target as run\n"
+        "    run()\n",
+        encoding="utf-8",
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    call_edges = {
+        (relationship["source"], relationship["target"])
+        for relationship in graph["relationships"]
+        if relationship["type"] == "CALLS"
+    }
+
+    assert call_edges == {
+        ("symbol:main.py:caller", "symbol:alpha.py:target"),
+        ("symbol:main.py:caller", "symbol:beta.py:target"),
+        ("symbol:main.py:caller", "symbol:gamma.py:target"),
+    }
+
+
+def test_boolean_match_constant_guards_keep_only_feasible_targets(tmp_path):
+    for module in ("alpha", "beta", "gamma"):
+        (tmp_path / f"{module}.py").write_text(
+            "def target():\n"
+            "    pass\n",
+            encoding="utf-8",
+        )
+    (tmp_path / "main.py").write_text(
+        "def caller(flag):\n"
+        "    from gamma import target as run\n"
+        "    match flag:\n"
+        "        case True if True:\n"
+        "            from alpha import target as run\n"
+        "        case False if False:\n"
+        "            from beta import target as run\n"
+        "    run()\n",
+        encoding="utf-8",
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    call_edges = {
+        (relationship["source"], relationship["target"])
+        for relationship in graph["relationships"]
+        if relationship["type"] == "CALLS"
+    }
+
+    assert call_edges == {
+        ("symbol:main.py:caller", "symbol:alpha.py:target"),
+        ("symbol:main.py:caller", "symbol:gamma.py:target"),
+    }
+
+
+def test_conditional_function_local_import_merges_prior_binding(tmp_path):
+    (tmp_path / "alpha.py").write_text(
+        "def target():\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "beta.py").write_text(
+        "def target():\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "main.py").write_text(
+        "def caller(flag):\n"
+        "    from alpha import target as run\n"
+        "    if flag:\n"
+        "        from beta import target as run\n"
+        "    run()\n",
+        encoding="utf-8",
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    call_edges = {
+        (relationship["source"], relationship["target"])
+        for relationship in graph["relationships"]
+        if relationship["type"] == "CALLS"
+    }
+
+    assert call_edges == {
+        ("symbol:main.py:caller", "symbol:alpha.py:target"),
+        ("symbol:main.py:caller", "symbol:beta.py:target"),
+    }
+
+
+def test_conditional_assignment_blocks_only_its_branch_binding(tmp_path):
+    (tmp_path / "alpha.py").write_text(
+        "def target():\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "beta.py").write_text(
+        "def target():\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "main.py").write_text(
+        "def caller(flag):\n"
+        "    if flag:\n"
+        "        from alpha import target as run\n"
+        "    else:\n"
+        "        from beta import target as run\n"
+        "        run = None\n"
+        "    run()\n",
+        encoding="utf-8",
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    call_edges = {
+        (relationship["source"], relationship["target"])
+        for relationship in graph["relationships"]
+        if relationship["type"] == "CALLS"
+    }
+
+    assert call_edges == {
+        ("symbol:main.py:caller", "symbol:alpha.py:target"),
+    }
+
+
+def test_sequential_function_local_imports_keep_latest_binding(tmp_path):
+    (tmp_path / "alpha.py").write_text(
+        "def target():\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "beta.py").write_text(
+        "def target():\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "main.py").write_text(
+        "def caller():\n"
+        "    from alpha import target as run\n"
+        "    from beta import target as run\n"
+        "    run()\n",
+        encoding="utf-8",
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    call_edges = {
+        (relationship["source"], relationship["target"])
+        for relationship in graph["relationships"]
+        if relationship["type"] == "CALLS"
+    }
+
+    assert call_edges == {
+        ("symbol:main.py:caller", "symbol:beta.py:target"),
+    }
+
+
+def test_function_local_duplicate_import_alias_uses_last_binding_in_statement(
+    tmp_path,
+):
+    (tmp_path / "alpha.py").write_text(
+        "def first():\n"
+        "    pass\n"
+        "\n"
+        "def second():\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "main.py").write_text(
+        "def caller():\n"
+        "    from alpha import first as run, second as run\n"
+        "    run()\n",
+        encoding="utf-8",
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    call_pairs = {
+        (relationship["source"], relationship["target"])
+        for relationship in graph["relationships"]
+        if relationship["type"] == "CALLS"
+    }
+
+    assert call_pairs == {
+        ("symbol:main.py:caller", "symbol:alpha.py:second"),
+    }
+
+
+def test_unresolved_function_local_import_blocks_module_import_alias(tmp_path):
+    (tmp_path / "alpha.py").write_text(
+        "def target():\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "main.py").write_text(
+        "from alpha import target as run\n"
+        "\n"
+        "def caller():\n"
+        "    run()\n"
+        "    from missing import target as run\n"
+        "    run()\n",
+        encoding="utf-8",
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    call_relationships = [
+        relationship
+        for relationship in graph["relationships"]
+        if relationship["type"] == "CALLS"
+    ]
+
+    assert call_relationships == []
+
+
+def test_unresolved_function_local_plain_import_blocks_module_import_alias(tmp_path):
+    (tmp_path / "alpha.py").write_text(
+        "def target():\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "main.py").write_text(
+        "from alpha import target as run\n"
+        "\n"
+        "def caller():\n"
+        "    run()\n"
+        "    import missing as run\n"
+        "    run()\n",
+        encoding="utf-8",
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    call_relationships = [
+        relationship
+        for relationship in graph["relationships"]
+        if relationship["type"] == "CALLS"
+    ]
+
+    assert call_relationships == []
+
+
+def test_unresolved_module_imports_block_earlier_import_aliases(tmp_path):
+    (tmp_path / "alpha.py").write_text(
+        "def target():\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "main.py").write_text(
+        "from alpha import target as from_run\n"
+        "from missing import target as from_run\n"
+        "from alpha import target as plain_run\n"
+        "import missing as plain_run\n"
+        "\n"
+        "def caller():\n"
+        "    from_run()\n"
+        "    plain_run()\n",
+        encoding="utf-8",
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    call_relationships = [
+        relationship
+        for relationship in graph["relationships"]
+        if relationship["type"] == "CALLS"
+    ]
+
+    assert call_relationships == []
+
+
+def test_unresolved_later_plain_import_alias_blocks_earlier_resolved_alias(
+    tmp_path,
+):
+    (tmp_path / "alpha.py").write_text(
+        "def target():\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "main.py").write_text(
+        "import alpha as run, missing as run\n"
+        "\n"
+        "def caller():\n"
+        "    run()\n"
+        "    run.target()\n",
+        encoding="utf-8",
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    call_relationships = [
+        relationship
+        for relationship in graph["relationships"]
+        if relationship["type"] == "CALLS"
+    ]
+
+    assert call_relationships == []
+
+
 def test_function_local_augmented_assignment_shadows_import_alias(tmp_path):
     (tmp_path / "alpha.py").write_text(
         "def first_target():\n"
@@ -1548,3 +2066,36 @@ def test_function_local_unpacking_assignment_shadows_import_alias(tmp_path):
     }
 
     assert call_pairs == set()
+
+
+def test_function_local_starred_unpacking_assignment_shadows_import_alias(
+    tmp_path,
+):
+    (tmp_path / "alpha.py").write_text(
+        "def target():\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "main.py").write_text(
+        "def caller(flag):\n"
+        "    from alpha import target as run\n"
+        "    if flag:\n"
+        "        *run, rest = [1, 2]\n"
+        "        run()\n",
+        encoding="utf-8",
+    )
+
+    index_data = RepositoryIndexer().index(str(tmp_path))
+    graph = CodeGraphBuilder().build(index_data)
+
+    call_pairs = {
+        (relationship["source"], relationship["target"])
+        for relationship in graph["relationships"]
+        if relationship["type"] == "CALLS"
+    }
+
+    assert call_pairs == set()
+    assert any(
+        assignment["name"] == "run"
+        for assignment in index_data["assignments"]
+    )

@@ -129,13 +129,14 @@ class ImportResolver:
         for node in ast.walk(tree):
 
             if isinstance(node, ast.Import):
-                for alias in node.names:
+                for alias_ordinal, alias in enumerate(node.names):
                     target_file = self.module_to_file.get(alias.name)
 
                     if not target_file or target_file == source_file:
                         continue
 
                     bindings.append({
+                        "alias_ordinal": alias_ordinal,
                         "local_name": alias.asname or alias.name.split(".")[0],
                         "module_name": alias.name,
                         "imported_name": None,
@@ -149,7 +150,7 @@ class ImportResolver:
                     node.module or "",
                 )
 
-                for alias in node.names:
+                for alias_ordinal, alias in enumerate(node.names):
                     if alias.name == "*":
                         continue
 
@@ -178,6 +179,7 @@ class ImportResolver:
                         continue
 
                     bindings.append({
+                        "alias_ordinal": alias_ordinal,
                         "local_name": alias.asname or alias.name,
                         "module_name": module,
                         "imported_name": imported_name,

@@ -214,40 +214,60 @@ class CodeGraphBuilder:
                 statement,
             )
 
-            if not imported.get("scope"):
-                try:
-                    import_tree = ast.parse(statement)
-                except SyntaxError:
-                    import_tree = None
+            try:
+                import_tree = ast.parse(statement)
+            except SyntaxError:
+                import_tree = None
 
-                resolved_local_names = {
-                    binding["local_name"]
-                    for binding in bindings
-                }
-                if import_tree is not None:
-                    for import_node in import_tree.body:
-                        if not isinstance(import_node, ast.ImportFrom):
+            resolved_aliases = {
+                (binding["local_name"], binding["alias_ordinal"])
+                for binding in bindings
+            }
+            alias_count = 0
+            if import_tree is not None:
+                for import_node in import_tree.body:
+                    if isinstance(import_node, ast.Import):
+                        aliases = [
+                            (
+                                alias,
+                                alias.asname or alias.name.split(".")[0],
+                            )
+                            for alias in import_node.names
+                        ]
+                    elif isinstance(import_node, ast.ImportFrom):
+                        aliases = [
+                            (alias, alias.asname or alias.name)
+                            for alias in import_node.names
+                            if alias.name != "*"
+                        ]
+                    else:
+                        continue
+
+                    alias_count += len(import_node.names)
+                    for alias_ordinal, (_, local_name) in enumerate(aliases):
+                        if (local_name, alias_ordinal) in resolved_aliases:
                             continue
 
-                        for alias in import_node.names:
-                            if alias.name == "*":
-                                continue
-
-                            local_name = alias.asname or alias.name
-                            if local_name in resolved_local_names:
-                                continue
-
+                        unresolved_event = {
+                            "kind": "unresolved_import",
+                            "name": local_name,
+                            "alias_ordinal": alias_ordinal,
+                            "start_byte": imported.get(
+                                "span", {}
+                            ).get("start_byte"),
+                            "sequence": (
+                                module_binding_sequence + alias_ordinal
+                            ),
+                        }
+                        binding_scope = imported.get("scope")
+                        if binding_scope:
+                            function_binding_events_by_scope.setdefault(
+                                (source_file, binding_scope), []
+                            ).append(unresolved_event)
+                        else:
                             unresolved_module_import_events_by_file.setdefault(
                                 source_file, []
-                            ).append({
-                                "kind": "unresolved_import",
-                                "name": local_name,
-                                "start_byte": imported.get(
-                                    "span", {}
-                                ).get("start_byte"),
-                                "sequence": module_binding_sequence,
-                            })
-                            module_binding_sequence += 1
+                            ).append(unresolved_event)
 
             import_bindings_by_file.setdefault(
                 source_file, []
@@ -263,9 +283,11 @@ class CodeGraphBuilder:
                         "kind": "import",
                         "binding": binding,
                         "start_byte": span.get("start_byte"),
-                        "sequence": module_binding_sequence,
+                        "sequence": (
+                            module_binding_sequence
+                            + binding["alias_ordinal"]
+                        ),
                     })
-                    module_binding_sequence += 1
             else:
                 span = imported.get("span", {})
                 for binding in bindings:
@@ -275,9 +297,12 @@ class CodeGraphBuilder:
                         "kind": "import",
                         "binding": binding,
                         "start_byte": span.get("start_byte"),
-                        "sequence": module_binding_sequence,
+                        "sequence": (
+                            module_binding_sequence
+                            + binding["alias_ordinal"]
+                        ),
                     })
-                    module_binding_sequence += 1
+            module_binding_sequence += alias_count
 
         for assignment in index_data.get("assignments", []):
             source_file = assignment.get("file")
@@ -305,6 +330,15 @@ class CodeGraphBuilder:
                     "sequence": module_binding_sequence,
                 })
             module_binding_sequence += 1
+
+        binding_flow_by_call = {
+            (
+                flow["file"],
+                flow["scope"],
+                flow["call_start_byte"],
+            ): flow.get("local_bindings", {})
+            for flow in index_data.get("binding_flow", [])
+        }
 
         for symbol in index_data.get("symbols", []):
             if (
@@ -434,7 +468,13 @@ class CodeGraphBuilder:
             return find_function_target(target_file, imported_name)
 
         # Helper: resolve calls using imported names and aliases.
-        def resolve_imported_call(caller_file, caller_name, callee_name):
+        def resolve_imported_call(
+            caller_file,
+            caller_name,
+            callee_name,
+            call_start_byte=None,
+            local_binding_state=None,
+        ):
             def resolve_binding(binding):
                 local_name = binding["local_name"]
                 target_file = binding["target_file"]
@@ -460,6 +500,66 @@ class CodeGraphBuilder:
                     function_name,
                 )
 
+            def event_matches_call(event):
+                if event["kind"] in {"assignment", "unresolved_import"}:
+                    return (
+                        callee_name == event["name"]
+                        or callee_name.startswith(event["name"] + ".")
+                    )
+
+                if event["kind"] == "import":
+                    matched, _ = resolve_binding(event["binding"])
+                    return matched
+
+                return False
+
+            if local_binding_state is not None:
+                matching_local_name = next(
+                    (
+                        name
+                        for name in sorted(
+                            local_binding_state,
+                            key=len,
+                            reverse=True,
+                        )
+                        if (
+                            callee_name == name
+                            or callee_name.startswith(name + ".")
+                        )
+                    ),
+                    None,
+                )
+                if matching_local_name is not None:
+                    target_ids = set()
+                    for binding_state in local_binding_state[
+                        matching_local_name
+                    ]:
+                        if binding_state["kind"] != "import":
+                            continue
+                        import_start_byte = binding_state.get("start_byte")
+                        alias_ordinal = binding_state.get("alias_ordinal")
+                        for event in function_binding_events_by_scope.get(
+                            (caller_file, caller_name), []
+                        ):
+                            if (
+                                event["kind"] != "import"
+                                or event["start_byte"] != import_start_byte
+                                or event["binding"]["local_name"]
+                                != matching_local_name
+                                or (
+                                    alias_ordinal is not None
+                                    and event["binding"].get("alias_ordinal")
+                                    != alias_ordinal
+                                )
+                            ):
+                                continue
+                            matched, target_id = resolve_binding(
+                                event["binding"]
+                            )
+                            if matched and target_id:
+                                target_ids.add(target_id)
+                    return True, sorted(target_ids)
+
             local_events = function_binding_events_by_scope.get(
                 (caller_file, caller_name), []
             )
@@ -471,24 +571,44 @@ class CodeGraphBuilder:
                     event["sequence"],
                 ),
             )
-            for event in reversed(ordered_local_events):
-                if (
-                    event["kind"] == "assignment"
-                    and (
-                        callee_name == event["name"]
-                        or callee_name.startswith(event["name"] + ".")
-                    )
+            matching_local_events = [
+                event
+                for event in ordered_local_events
+                if event_matches_call(event)
+            ]
+
+            if call_start_byte is None:
+                applicable_local_events = matching_local_events
+            else:
+                if any(
+                    not isinstance(event["start_byte"], int)
+                    for event in matching_local_events
                 ):
-                    return None
+                    return True, []
 
-                if event["kind"] == "import":
-                    matched, target_id = resolve_binding(event["binding"])
-                    if matched:
-                        return target_id
+                applicable_local_events = [
+                    event
+                    for event in matching_local_events
+                    if event["start_byte"] <= call_start_byte
+                ]
 
-            module_events = module_binding_events_by_file.get(
-                caller_file, []
-            )
+                if not applicable_local_events and matching_local_events:
+                    return True, []
+
+            for event in reversed(applicable_local_events):
+                if event["kind"] in {"assignment", "unresolved_import"}:
+                    return True, []
+
+                matched, target_id = resolve_binding(event["binding"])
+                if matched:
+                    return True, [target_id] if target_id else []
+
+            module_events = [
+                *module_binding_events_by_file.get(caller_file, []),
+                *unresolved_module_import_events_by_file.get(
+                    caller_file, []
+                ),
+            ]
             ordered_module_events = sorted(
                 module_events,
                 key=lambda event: (
@@ -499,20 +619,20 @@ class CodeGraphBuilder:
             )
             for event in reversed(ordered_module_events):
                 if (
-                    event["kind"] == "assignment"
+                    event["kind"] in {"assignment", "unresolved_import"}
                     and (
                         callee_name == event["name"]
                         or callee_name.startswith(event["name"] + ".")
                     )
                 ):
-                    return None
+                    return True, []
 
                 if event["kind"] == "import":
                     matched, target_id = resolve_binding(event["binding"])
                     if matched:
-                        return target_id
+                        return True, [target_id] if target_id else []
 
-            return None
+            return False, []
 
         # Helper: resolve a parent class using imports and aliases.
         def resolve_inheritance_parent(source_file, parent_name):
@@ -683,7 +803,7 @@ class CodeGraphBuilder:
             if not caller_id:
                 continue
 
-            target_id = None
+            target_ids = []
 
             # Handle self.method() calls.
             if callee_name.startswith("self."):
@@ -698,24 +818,50 @@ class CodeGraphBuilder:
                     target_id = symbol_nodes.get(
                         (caller_file, target_qualified_name)
                     )
+                    if target_id:
+                        target_ids = [target_id]
 
             else:
                 # First resolve imported functions and aliases.
-                target_id = resolve_imported_call(
+                call_span = call.get("span")
+                call_start_byte = (
+                    call_span.get("start_byte")
+                    if isinstance(call_span, dict)
+                    else None
+                )
+                if not isinstance(call_start_byte, int):
+                    call_start_byte = None
+
+                local_binding_state = binding_flow_by_call.get(
+                    (
+                        caller_file,
+                        caller_name,
+                        call_start_byte,
+                    )
+                )
+                binding_handled, target_ids = resolve_imported_call(
                     caller_file,
                     caller_name,
                     callee_name,
+                    call_start_byte,
+                    local_binding_state,
                 )
 
                 # Then resolve same-file function calls.
-                if not target_id and "." not in callee_name:
+                if (
+                    not binding_handled
+                    and not target_ids
+                    and "." not in callee_name
+                ):
                     target_id = find_function_target(
                         caller_file,
                         callee_name,
                         top_level_only="." not in caller_name,
                     )
+                    if target_id:
+                        target_ids = [target_id]
 
-            if target_id:
+            for target_id in target_ids:
                 add_relationship(
                     caller_id,
                     target_id,

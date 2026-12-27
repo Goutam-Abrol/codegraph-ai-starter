@@ -25,6 +25,32 @@ def test_chat():
     assert "agent backend is connected" in response.json()["reply"]
 
 
+def test_workspace_index_response_shape_is_stable(tmp_path):
+    (tmp_path / "sample.py").write_text(
+        "def hello():\n"
+        "    return 'Hello'\n",
+        encoding="utf-8",
+    )
+
+    response = client.post(
+        "/workspace/index",
+        json={"workspace_path": str(tmp_path)},
+    )
+
+    assert response.status_code == 200
+    assert set(response.json()) == {
+        "workspace",
+        "summary",
+        "files",
+        "symbols",
+        "imports",
+        "calls",
+        "inheritance",
+        "instantiations",
+        "assignments",
+    }
+
+
 def test_workspace_graph(tmp_path):
     from pathlib import Path
 

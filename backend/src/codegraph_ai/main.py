@@ -238,7 +238,7 @@ def index_workspace(request: WorkspaceIndexRequest) -> dict:
             )
 
         indexer = RepositoryIndexer()
-        return indexer.index(str(workspace))
+        return indexer.index(str(workspace), include_binding_flow=False)
 
     except HTTPException:
         raise

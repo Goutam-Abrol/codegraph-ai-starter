@@ -1,6 +1,6 @@
 # CodeGraph AI — Development Runbook
 
-_Last updated: 10 December 2026_
+_Last updated: 27 December 2026_
 
 ## 1. Project Purpose
 
@@ -55,6 +55,7 @@ The immediate priority is to make repository indexing, symbol extraction, import
 - Function extraction.
 - Import extraction.
 - Function-call extraction.
+- Class inheritance and potential instantiation extraction.
 - Directory exclusions.
 - File-size and repository-size protections.
 - Symbol and source-location metadata.
@@ -78,6 +79,8 @@ The immediate priority is to make repository indexing, symbol extraction, import
 - `DEFINES` relationships.
 - `IMPORTS` relationships.
 - `CALLS` relationships.
+- `INHERITS` relationships.
+- `INSTANTIATES` relationships for resolved potential constructions.
 - Duplicate relationship prevention.
 - Same-class `self.method()` resolution.
 - Cross-file function-call resolution.
@@ -87,26 +90,14 @@ The immediate priority is to make repository indexing, symbol extraction, import
 
 ### 2.2 Latest verified test status
 
-The latest complete backend test run reported:
-
-**22 passed, 1 warning.**
-
-After that complete run, three additional graph-builder tests were added and verified individually.
-
-Latest graph-builder test result:
-
-**10 passed.**
-
-The full backend suite must be rerun to verify the combined updated test count.
-
-The existing warning concerns the Starlette TestClient integration with `httpx`. It has not caused test failures.
+The latest recorded complete backend command was `.venv/bin/python -m pytest -q --tb=short` from `backend/`; it passed with **92 passed**. The run includes the same-statement duplicate-alias regression. For test-first details and the history of earlier results, see `WORK_LOG.md`. This suite is unit/API coverage, not a repository-scale accuracy benchmark.
 
 ### 2.3 Not implemented yet
 
-- `INHERITS` relationships.
-- `INSTANTIATES` relationships.
-- Complete Python call-resolution semantics.
-- Complete ambiguity handling.
+- Complete Python import and call-resolution semantics.
+- General control-flow, closure, and dynamic-binding analysis.
+- Multi-hop and wildcard re-export resolution and cycle handling.
+- Explicit graph integrity validation and a complete typed API/export contract.
 - Neo4j persistent graph storage.
 - Multi-language parsing.
 - Semantic code search.
@@ -657,42 +648,13 @@ This is not yet a complete Python call-resolution engine. Dynamic dispatch, all 
 
 ### Latest verified results
 
-| Test module | Latest known status |
-|---|---|
-| `test_api.py` | Included in previous full-suite run |
-| `test_repository_indexer.py` | Included in previous full-suite run |
-| `test_import_resolver.py` | 7 tests previously passing |
-| `test_graph_builder.py` | 10 tests passing |
-
-### Full backend suite
-
-Previously verified:
-
-```text
-22 passed, 1 warning
-```
-
-### Latest graph-builder suite
-
-```text
-10 passed
-```
-
-Three graph-builder tests were added after the previous full-suite run:
-
-1. `test_cross_file_function_call_relationship`
-2. `test_cross_file_function_call_with_import_alias`
-3. `test_cross_file_function_call_with_module_alias`
-
-Therefore, the expected full-suite count is 25 if the other test modules remain unchanged.
-
-**Important:** The complete suite has not yet been rerun after these additions. Do not report 25 full-suite tests as verified until the command below succeeds.
+The latest recorded full backend command was:
 
 ```bash
-uv run pytest -v
+.venv/bin/python -m pytest -q --tb=short
 ```
 
-The existing Starlette deprecation warning concerning `httpx` and `starlette.testclient` is non-blocking, but should be reviewed separately.
+It passed with **92 passed**. The same-statement duplicate-alias regression was run test-first, failed before the fix, and passed afterward. See `WORK_LOG.md` for the exact focused and suite commands. Do not interpret this unit/API suite as a labeled accuracy or large-repository benchmark.
 
 ---
 
@@ -703,12 +665,11 @@ The existing Starlette deprecation warning concerning `httpx` and `starlette.tes
 - Python is the currently indexed language.
 - The graph is in memory.
 - Neo4j persistence is not implemented.
-- Inheritance relationships are not implemented.
-- Object-instantiation relationships are not implemented.
+- Graph integrity is not yet checked by an independent validator.
 - Complete Python import semantics are not supported.
-- Complex call resolution remains incomplete.
+- Complex call resolution and general control-flow semantics remain incomplete. Multi-hop re-exports, wildcard imports, cycles, closures, and dynamic bindings are unsupported.
 - Ambiguous function resolution requires more testing.
-- Graph validation and end-to-end coverage need improvement.
+- The typed API/export contract and end-to-end graph coverage need improvement.
 
 ### AI capabilities
 
@@ -730,84 +691,11 @@ The existing Starlette deprecation warning concerning `httpx` and `starlette.tes
 
 ## 13. Near-Term Development Plan
 
-### Next working session: INHERITS relationships
+### Next task: P1-IMPORT-02 — repeated boolean `match` cases with guards
 
-**Objective:** Identify class inheritance and represent class hierarchies in the graph.
+Investigate repeated `True`/`False` match cases with guards as one narrow, test-first binding-flow slice. Existing support is limited to a name subject, unique boolean cases, and absent or literal-boolean guards; repeated cases remain unsupported. Add a focused regression, demonstrate its pre-fix result, then run the graph-builder and repository-indexer suites and the full backend suite. Keep unsupported patterns explicit and do not begin Phase 2.
 
-Example:
-
-```python
-class BaseService:
-    def connect(self):
-        pass
-
-
-class PaymentService(BaseService):
-    def pay(self):
-        pass
-```
-
-Expected relationship:
-
-```text
-BaseService
-     |
-     | INHERITS
-     v
-PaymentService
-```
-
-Planned tasks:
-
-1. Inspect the current `repository_indexer.py`.
-2. Extract parent class names from Python class definitions.
-3. Preserve source file and class metadata.
-4. Update the graph builder.
-5. Create `INHERITS` relationships.
-6. Add same-file inheritance tests.
-7. Add multiple inheritance tests.
-8. Add cross-file inheritance tests.
-9. Run the graph-builder suite.
-10. Run the full backend suite.
-
-### Following milestone: INSTANTIATES relationships
-
-Example:
-
-```python
-payment = PaymentService()
-```
-
-Expected relationship:
-
-```text
-Function: main
-      |
-      | INSTANTIATES
-      v
-Class: PaymentService
-```
-
-Planned tasks:
-
-1. Extract class instantiation expressions.
-2. Identify instantiated class names.
-3. Resolve class references within a file.
-4. Resolve imported classes across files.
-5. Support common aliases.
-6. Add relationship tests.
-7. Validate the graph.
-
-### Additional Phase 1 work
-
-- Improve ambiguous call resolution.
-- Add more import edge-case tests.
-- Add graph validation.
-- Add end-to-end repository tests.
-- Improve JSON graph export.
-- Add graph visualization in VS Code.
-- Improve indexing summaries.
-- Update architecture and API documentation.
+Other Phase 1 work remains tracked in `ROADMAP.md`, including advanced call resolution, graph integrity, API/export acceptance, end-to-end tests, performance evidence, and VS Code graph visualization.
 
 ---
 
@@ -1004,18 +892,9 @@ Do not use destructive Git commands such as `git reset --hard` or force-push unl
 - Verified the graph-builder suite: 10 passed.
 - Verified a complete backend suite before the latest three graph-builder tests: 22 passed, 1 warning.
 
-### Next working session
+### Historical handoff recorded on 10 December
 
-1. Start with `INHERITS` relationships.
-2. Inspect the current repository indexer.
-3. Extract parent class metadata.
-4. Update graph construction.
-5. Add inheritance tests.
-6. Implement `INSTANTIATES` relationships after inheritance.
-7. Run the complete backend suite.
-8. Inspect actual graph output.
-9. Update the README and this runbook.
-10. Commit verified changes.
+The next-session notes above the current implementation were recorded before inheritance and instantiation support was completed. They are retained as historical progress context; the active next task is listed in §13.
 
 ---
 
